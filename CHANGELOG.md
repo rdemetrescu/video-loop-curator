@@ -3,6 +3,22 @@
 O que entrou em cada versão do Curador de Vídeos em Loop. Os pacotes ficam na
 página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases).
 
+## Próxima versão
+
+### Novidades
+
+- A versão do app aparece na lista de atalhos (?), nas configurações
+  (Ctrl+,) e no `--version`.
+- Se o app fechar sozinho ao abrir, aparece uma janela com o erro (antes, no
+  Windows, ele fechava sem mensagem nenhuma). Cada etapa da abertura fica
+  no `abertura.log`, na pasta das configurações.
+
+### Correções
+
+- No Windows, a 0.4.0 e a 0.5.0 não abriam: o app fechava na hora, sem
+  mensagem. O defeito era na compilação do `.exe` (o Rust novo com um
+  mingw antigo), não no app.
+
 ## 0.5.0 (26/12/2026)
 
 ### Novidades

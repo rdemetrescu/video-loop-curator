@@ -73,7 +73,10 @@ jobs:
       - uses: actions/checkout@v7
       - name: Dependências
         run: sudo apt-get update && sudo apt-get install -y mingw-w64 p7zip-full zip unzip
-      - uses: dtolnay/rust-toolchain@stable
+      # 1.100.1: a última sem o TLS nativo no windows-gnu. Do Rust 1.101 em
+      # diante, o ld do mingw precisa ser 2.44 ou mais novo; o do Ubuntu 24.04
+      # é o 2.41, e o .exe trava ao abrir no Windows (ver packaging/windows.sh)
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2

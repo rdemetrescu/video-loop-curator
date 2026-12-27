@@ -405,7 +405,8 @@ pub fn draw_filter_panel(
             ui.set_max_width(300.0);
             let mut set = |action| event = Some(FilterPanelEvent::Action(action));
             section_title(ui, "Avaliação", Some("a"));
-            let rating = |f: RatingFilter| format!("{} ({})", f.label(), state.count_with_rating(f));
+            let rating =
+                |f: RatingFilter| format!("{} ({})", f.label(), state.count_with_rating(f));
             if let Some(f) = choice(
                 ui,
                 "Avaliação",
@@ -628,6 +629,13 @@ pub enum SettingsEvent {
 pub const YOUTUBE_BITRATES_URL: &str =
     "https://support.google.com/youtube/answer/1722171?hl=pt-BR#zippy=%2Ctaxa-de-bits";
 
+/// Nome e versão do app ("Curador de Vídeos em Loop 0.5.0"), para a lista
+/// de atalhos, as configurações e o --version: quem testa sabe qual .exe
+/// está rodando.
+pub fn app_version() -> &'static str {
+    concat!("Curador de Vídeos em Loop ", env!("CARGO_PKG_VERSION"))
+}
+
 /// Janela de atalhos (? ou F1): todas as teclas e cliques, por assunto. Em
 /// telas largas, em duas ou três colunas, para caber sem rolar; se ainda
 /// assim faltar altura (telas pequenas), rola.
@@ -668,8 +676,11 @@ pub fn draw_help_panel(ctx: &egui::Context, open: &mut bool) {
                     });
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("? ou F1 abre e fecha esta lista; Esc fecha.")
-                            .color(NOTE_COLOR),
+                        RichText::new(format!(
+                            "? ou F1 abre e fecha esta lista; Esc fecha.   {}",
+                            app_version()
+                        ))
+                        .color(NOTE_COLOR),
                     );
                 });
         });
@@ -784,9 +795,9 @@ pub fn focus_clicked_control(ctx: &egui::Context) {
     let Some(id) = ctx.interaction_snapshot(|s| s.clicked) else {
         return;
     };
-    let in_window = ctx.read_response(id).is_some_and(|r| {
-        r.sense.is_focusable() && r.layer_id.order == egui::Order::Middle
-    });
+    let in_window = ctx
+        .read_response(id)
+        .is_some_and(|r| r.sense.is_focusable() && r.layer_id.order == egui::Order::Middle);
     if in_window {
         ctx.memory_mut(|m| m.request_focus(id));
     }
@@ -865,11 +876,18 @@ pub fn draw_settings_panel(
                 ui.vertical(|ui| {
                     ui.set_width(150.0);
                     let label = |t: SettingsTab| t.label().to_string();
-                    if let Some(t) =
-                        choice(ui, "Abas", &SettingsTab::ALL, *tab, label, OptionsLook::Tabs)
-                    {
+                    if let Some(t) = choice(
+                        ui,
+                        "Abas",
+                        &SettingsTab::ALL,
+                        *tab,
+                        label,
+                        OptionsLook::Tabs,
+                    ) {
                         *tab = t;
                     }
+                    ui.add_space(SECTION_GAP);
+                    ui.label(RichText::new(app_version()).color(NOTE_COLOR));
                 });
                 ui.separator();
                 ui.vertical(|ui| {
@@ -932,10 +950,22 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: &mut SimulatedScreen) {
         ui.horizontal(|ui| {
             ui.label("Na projeção (r):");
             let sizes = [false, true];
-            let label = |exact| if exact { "tamanho real" } else { "o maior possível" }.to_string();
-            if let Some(exact) =
-                choice(ui, "Na projeção", &sizes, sim.exact, label, OptionsLook::Chips)
-            {
+            let label = |exact| {
+                if exact {
+                    "tamanho real"
+                } else {
+                    "o maior possível"
+                }
+                .to_string()
+            };
+            if let Some(exact) = choice(
+                ui,
+                "Na projeção",
+                &sizes,
+                sim.exact,
+                label,
+                OptionsLook::Chips,
+            ) {
                 sim.exact = exact;
             }
         });
@@ -1320,9 +1350,14 @@ mod keyboard_tests {
                 let actions = input_actions(&ctx, Keys::Window(Win::Fonts), &Menu::None);
                 st.actions.extend(actions);
                 let shown = st.style.clone();
-                if let Some(s) =
-                    draw_font_panel(&ctx, &mut st.open, Some(&st.catalog), &mut st.ui, &shown, false)
-                {
+                if let Some(s) = draw_font_panel(
+                    &ctx,
+                    &mut st.open,
+                    Some(&st.catalog),
+                    &mut st.ui,
+                    &shown,
+                    false,
+                ) {
                     st.style = s;
                 }
             },
@@ -1391,8 +1426,11 @@ mod keyboard_tests {
         Harness::builder().build_ui_state(
             |ui, st: &mut Settings| {
                 let ctx = ui.ctx().clone();
-                st.actions
-                    .extend(input_actions(&ctx, Keys::Window(Win::Settings), &Menu::None));
+                st.actions.extend(input_actions(
+                    &ctx,
+                    Keys::Window(Win::Settings),
+                    &Menu::None,
+                ));
                 pass_close_button(&ctx);
                 let status = AnalysisStatus {
                     running: None,

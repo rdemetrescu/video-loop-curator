@@ -492,8 +492,15 @@ fn main_key(key: Key, m: egui::Modifiers, repeat: bool, grid: bool) -> Vec<Actio
         Key::Slash if m.shift => Some(Action::ToggleHelpPanel),
         // /: busca pelo nome
         Key::Slash => Some(Action::StartSearch),
-        Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7
-        | Key::Num8 | Key::Num9 => monitor_number(key).map(Action::ToggleMonitor),
+        Key::Num1
+        | Key::Num2
+        | Key::Num3
+        | Key::Num4
+        | Key::Num5
+        | Key::Num6
+        | Key::Num7
+        | Key::Num8
+        | Key::Num9 => monitor_number(key).map(Action::ToggleMonitor),
         Key::Escape => Some(Action::Escape),
         _ => None,
     };
@@ -551,7 +558,14 @@ mod tests {
     /// fecha, ?/F1, Esc e os atalhos com Ctrl.
     fn janela_fica_com_as_teclas() {
         let monitors = |k, m| actions(vec![key(k, m)], Keys::Window(Win::Monitors), &Menu::None);
-        for k in [Key::Space, Key::Enter, Key::ArrowLeft, Key::X, Key::G, Key::PageDown] {
+        for k in [
+            Key::Space,
+            Key::Enter,
+            Key::ArrowLeft,
+            Key::X,
+            Key::G,
+            Key::PageDown,
+        ] {
             assert_eq!(monitors(k, NONE), [], "{k:?}");
         }
         assert_eq!(monitors(Key::Num2, NONE), [Action::ToggleMonitor(2)]);

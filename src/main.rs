@@ -7,6 +7,7 @@ mod aspect;
 mod colors;
 mod compress;
 mod curation;
+mod diag;
 mod ffmpeg;
 mod filters;
 mod folder;
@@ -86,6 +87,8 @@ Opções:
               Abre como na primeira vez, sem pasta: ignora a última
               pasta aberta e não grava a escolhida (a de sempre continua
               gravada)
+  -V, --version
+              Mostra a versão do app
   -h, --help  Mostra esta ajuda",
         f = curation::CURATION_FILE,
         a = colors::ANALYSIS_FILE
@@ -108,8 +111,11 @@ fn main() {
         attach_console();
     }
     // Antes de ler qualquer configuração (até a 0.3.1 a pasta era video-curator)
-    if let Err(e) = style::migrate_config_dir() {
+    let migrated = style::migrate_config_dir();
+    diag::start();
+    if let Err(e) = migrated {
         eprintln!("⚠️  {}", e);
+        diag::step(&e);
     }
     let mut dir_arg: Option<String> = None;
     let mut purge = false;
@@ -123,6 +129,10 @@ fn main() {
             "-y" | "--yes" => yes = true,
             "-h" | "--help" => {
                 print_help();
+                return;
+            }
+            "-V" | "--version" => {
+                println!("{}", view::app_version());
                 return;
             }
             a if a.starts_with('-') => {
@@ -145,6 +155,7 @@ fn main() {
     let chosen = match dir_arg.map(PathBuf::from).or_else(folder::remembered) {
         Some(d) => d,
         None if !(purge || analyze) => {
+            diag::step("sem pasta: boas-vindas");
             run_app(state::AppState::without_folder().with_style(style::load()));
             return;
         }
@@ -160,18 +171,13 @@ fn main() {
     // caminhos \\?\C:\... que atrapalham a exibição e o mpv
     let video_dir = match std::path::absolute(&chosen) {
         Ok(d) if d.is_dir() => d,
-        _ => {
-            eprintln!("Pasta de vídeos inválida: {}", chosen.display());
-            process::exit(2);
-        }
+        _ => diag::fatal(&format!("Pasta de vídeos inválida: {}", chosen.display())),
     };
 
+    diag::step(&format!("pasta: {}", video_dir.display()));
     let curation = match curation::load_curation(&video_dir) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("{}", e);
-            process::exit(1);
-        }
+        Err(e) => diag::fatal(&e),
     };
 
     if purge {
@@ -189,7 +195,9 @@ fn main() {
         video_dir.join(curation::CURATION_FILE)
     );
 
+    diag::step("marcações lidas");
     let analysis = colors::Analysis::load(&video_dir);
+    diag::step("análise lida");
     let state = state::AppState::new(video_dir, curation)
         .with_style(style::load())
         .with_analysis(analysis);
@@ -206,13 +214,14 @@ fn run_app(state: state::AppState) {
             .with_inner_size([1280.0, 720.0]),
         ..Default::default()
     };
+    diag::step("abrindo a janela");
     let result = eframe::run_native(
         "Curador de Vídeos em Loop",
         options,
         Box::new(|cc| Ok(Box::new(app::CuratorApp::new(cc, state)))),
     );
-    if let Err(e) = result {
-        eprintln!("Erro na interface: {}", e);
-        process::exit(1);
+    match result {
+        Ok(()) => diag::step("fechado"),
+        Err(e) => diag::fatal(&format!("Erro ao abrir a janela: {}", e)),
     }
 }

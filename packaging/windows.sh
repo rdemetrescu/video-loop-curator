@@ -58,6 +58,18 @@ cp "$FF_DIR/LICENSE.txt" "$APP/ffmpeg/LICENSE.txt"
 
 echo "== compilando o video-loop-curator.exe"
 MPV_LIB_DIR="$PWD/$WORK/mpv" cargo build --release --target x86_64-pc-windows-gnu
+# Trava: com o Rust 1.101 ou mais novo e um ld do mingw anterior ao 2.44, o
+# ld marca para relocação (HIGHLOW) os deslocamentos do TLS nativo. No
+# Windows, que carrega o .exe num endereço sorteado, ele trava ao abrir, sem
+# mensagem (no Wine, que não sorteia, funciona). Um .exe de 64 bits não tem
+# relocações HIGHLOW: se houver, o pacote não sai.
+HIGHLOW=$(x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-gnu/release/video-loop-curator.exe | grep -c HIGHLOW || true)
+if [ "$HIGHLOW" != 0 ]; then
+    echo "ERRO: o .exe tem $HIGHLOW relocações HIGHLOW e travaria ao abrir no Windows." >&2
+    echo "      Use um ld do mingw 2.44 ou mais novo, ou o Rust 1.100.1." >&2
+    echo "      ($(x86_64-w64-mingw32-ld --version | head -1); $(rustc --version))" >&2
+    exit 1
+fi
 cp target/x86_64-pc-windows-gnu/release/video-loop-curator.exe "$APP/"
 cp target/x86_64-pc-windows-gnu/release/video-loop-curator.exe "$EXE"
 cp "$WORK/mpv/libmpv-2.dll" "$APP/"

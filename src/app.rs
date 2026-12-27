@@ -1980,6 +1980,7 @@ pub struct CuratorApp {
 
 impl CuratorApp {
     pub fn new(cc: &eframe::CreationContext<'_>, state: AppState) -> Self {
+        crate::diag::step("janela aberta (OpenGL pronto)");
         let applied_font = state.style().font.clone();
         let font_error = view::setup_fonts(&cc.egui_ctx, applied_font.as_ref()).err();
         view::setup_visuals(&cc.egui_ctx);
@@ -1987,7 +1988,9 @@ impl CuratorApp {
             eprintln!("⚠️  {}", e);
         }
 
+        crate::diag::step("fontes da interface prontas");
         let settings = crate::settings::load();
+        crate::diag::step("configurações lidas");
         let mut state = state;
         state.set_grid(settings.galeria);
         // Ctrl++ e Ctrl+− são da grade da galeria, não o zoom da interface
@@ -2009,8 +2012,12 @@ impl CuratorApp {
             }
             _ => (None, Some("Contexto OpenGL indisponível".to_string())),
         };
-        if let Some(e) = &player_error {
-            eprintln!("⚠️  {}", e);
+        match &player_error {
+            Some(e) => {
+                eprintln!("⚠️  {}", e);
+                crate::diag::step(&format!("mpv: {}", e));
+            }
+            None => crate::diag::step("mpv iniciado"),
         }
 
         let (monitors, monitor_error) = match monitors::list() {
@@ -2022,6 +2029,7 @@ impl CuratorApp {
         };
         for m in &monitors {
             println!("🖥️  {}", m.describe());
+            crate::diag::step(&m.describe());
         }
         let selected = monitors::default_selection(&monitors);
 
@@ -2205,6 +2213,7 @@ impl eframe::App for CuratorApp {
 
         let core = &mut *core;
         core.draw_screen(ui, &scene, true);
+        crate::diag::first_frame();
         // O temporizador dos avisos rápidos corre aqui, na janela principal
         if let Some((_, since)) = core.toast.as_ref().filter(|_| !core.toast_sticky) {
             match TOAST_DURATION.checked_sub(since.elapsed()) {

@@ -398,7 +398,9 @@ fn radio(ui: &mut egui::Ui, checked: bool, label: &str) -> egui::Response {
     let size = Vec2::new(icon + gap + text.size().x, height);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::CLICK);
     let enabled = ui.is_enabled();
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, checked, label));
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, checked, label)
+    });
     if ui.is_rect_visible(rect) {
         let visuals = *ui.style().interact(&resp);
         let icon_rect = Rect::from_min_size(
@@ -416,7 +418,10 @@ fn radio(ui: &mut egui::Ui, checked: bool, label: &str) -> egui::Response {
         if checked {
             painter.circle_filled(small.center(), small.width() / 3.0, visuals.fg_stroke.color);
         }
-        let text_pos = Pos2::new(icon_rect.right() + gap, rect.center().y - text.size().y / 2.0);
+        let text_pos = Pos2::new(
+            icon_rect.right() + gap,
+            rect.center().y - text.size().y / 2.0,
+        );
         painter.galley(text_pos, text, visuals.text_color());
     }
     resp
@@ -564,7 +569,7 @@ mod tests {
         h.run();
         assert_eq!(h.state().keys, [Key::ArrowRight, Key::ArrowLeft]);
         assert_eq!(h.state().selected, Some(0)); // ← → não andam na lista
-        // A lista ficou com o foco; o Tab vai para o botão de depois
+                                                 // A lista ficou com o foco; o Tab vai para o botão de depois
         h.key_press(Key::Tab);
         h.run();
         assert!(h.get_by_label("depois").is_focused());

@@ -636,8 +636,12 @@ Tudo também funciona pelo terminal, o que é útil para automatizar:
 video-loop-curator [PASTA] --analisar     analisa as cores, a emenda do loop e o som
 video-loop-curator [PASTA] --purge [-y]   apaga os vídeos marcados com x
 video-loop-curator --esquecer-pasta       abre como na primeira vez, sem usar nem gravar a última pasta
+video-loop-curator --version              mostra a versão
 video-loop-curator --help                 mostra a ajuda
 ```
+
+A versão também aparece no rodapé da lista de atalhos (**?**) e nas
+configurações (**Ctrl+,**), embaixo das abas.
 
 Sem PASTA, as opções usam a última pasta aberta. Atenção: o `--purge` apaga **de
 vez**, sem passar pela lixeira. Ele mostra a lista e pede confirmação antes; com
@@ -654,6 +658,13 @@ vez**, sem passar pela lixeira. Ele mostra a lista e pede confirmação antes; c
 | `pasta.txt` | mesma pasta do `estilo.json` | última pasta de vídeos aberta |
 | `configuracoes.json` | mesma pasta do `estilo.json` | o que se escolhe nas configurações (Ctrl+,), a grade da galeria, a tela simulada (m) e se a barra de progresso (p) está ligada |
 | `mpv.log` | mesma pasta do `estilo.json` | registro do tocador de vídeo (placa de vídeo, erros), refeito a cada abertura; serve para diagnosticar quando o vídeo não aparece |
+| `abertura.log` | mesma pasta do `estilo.json` | cada etapa da abertura do app, refeito a cada abertura; serve para diagnosticar quando o app não abre |
+
+### O app não abre
+
+Se o app fechar sozinho ao abrir, aparece uma janela com o erro. O
+`abertura.log` (veja a tabela acima) mostra até onde a abertura chegou: a
+última linha é a etapa em que parou.
 
 ### Computador modesto: o vídeo não aparece
 
@@ -736,7 +747,10 @@ Os pacotes da página de Releases são montados por dois scripts:
 - `packaging/windows.sh`: compila o `.exe` (no Linux, com o mingw), baixa o
   `libmpv-2.dll` mais novo (shinchiro/mpv-winbuild-cmake) e o ffmpeg estável
   mais novo (BtbN/FFmpeg-Builds), e monta o zip com um `LEIA-ME.txt` que traz
-  as licenças. Precisa de `mingw-w64`, `p7zip-full`, `zip` e `unzip`.
+  as licenças. Precisa de `mingw-w64`, `p7zip-full`, `zip` e `unzip`. Com o
+  Rust 1.101 ou mais novo, o `ld` do mingw tem que ser 2.44 ou mais novo (o
+  do Ubuntu 24.04 é antigo; o Actions usa o Rust 1.100.1): senão o `.exe`
+  trava ao abrir no Windows, e o script para com um erro.
 - `packaging/linux.sh`: compila e monta o `tar.gz`, com o ícone e o
   `instalar-atalho.sh`, que cria o atalho no menu de aplicativos.
 

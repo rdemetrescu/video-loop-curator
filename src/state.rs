@@ -877,7 +877,6 @@ impl AppState {
             | Action::StartSearch
             | Action::SearchConfirm
             | Action::SearchCancel
-
             | Action::ToggleFilterPanel
             | Action::ChangeFolder
             | Action::TogglePurgePanel

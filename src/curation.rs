@@ -132,10 +132,11 @@ pub fn list_video_names(dir: &Path) -> Vec<String> {
 pub fn load_curation(video_dir: &Path) -> Result<Curation, String> {
     let path = video_dir.join(CURATION_FILE);
     if path.exists() {
-        let text =
-            fs::read_to_string(&path).map_err(|e| format!("Não consegui ler {:?}: {}", path, e))?;
-        let mut c: Curation =
-            serde_json::from_str(&text).map_err(|e| format!("{:?} inválido: {}", path, e))?;
+        // display (e não {:?}): a mensagem também aparece na janela de erro
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("Não consegui ler {}: {}", path.display(), e))?;
+        let mut c: Curation = serde_json::from_str(&text)
+            .map_err(|e| format!("{} inválido: {}", path.display(), e))?;
         // Garante que as tags padrão sempre existam (tags extras do arquivo são mantidas)
         for t in DEFAULT_TAGS {
             if !c.tags.iter().any(|x| x == t) {
