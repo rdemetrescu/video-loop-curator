@@ -415,8 +415,6 @@ fn number_job(text: &str) -> LayoutJob {
     job
 }
 
-/// Selo de alerta nos dados do vídeo (laranja: não casa com a tela;
-/// vermelho: arquivo pesado).
 /// Largura de um texto (uma linha), para medir um selo antes de desenhá-lo.
 fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
     ui.painter()
@@ -468,6 +466,8 @@ fn outline_chip(
         .response
 }
 
+/// Selo de alerta nos dados do vídeo (laranja: não casa com a tela;
+/// vermelho: arquivo pesado).
 fn chip(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) -> egui::Response {
     wrap_before(ui, text_width(ui, text, 14.0) + 16.0);
     egui::Frame::new()
@@ -667,9 +667,6 @@ pub(super) enum Indicator {
     Counter,
 }
 
-/// Modo "só indicadores" do H (e o Shift no "só vídeo"): indicadores
-/// compactos no canto inferior direito. Os ícones são
-/// desenhados com formas (não dependem de fontes de emoji do sistema).
 /// Onde a largura dos indicadores (canto de baixo à direita) fica guardada
 /// no quadro, para a linha de informações do Shift não passar por cima deles.
 /// (Uma por janela: a principal e cada projeção têm os seus.)
@@ -677,6 +674,9 @@ fn indicators_width_id(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique(("indicadores-largura", ctx.viewport_id()))
 }
 
+/// Modo "só indicadores" do H (e o Shift no "só vídeo"): indicadores
+/// compactos no canto inferior direito. Os ícones são desenhados com formas
+/// (não dependem de fontes de emoji do sistema).
 pub fn draw_indicators(ctx: &egui::Context, screen: Rect, state: &AppState) {
     let icons = indicator_icons(&state.current_mark());
     // O id fora do data_mut: calcular dentro (ctx.viewport_id()) trava o
@@ -881,11 +881,6 @@ pub(super) fn paint_crescent(painter: &egui::Painter, c: Pos2, r1: f32, color: C
     painter.add(egui::Shape::closed_line(outline, Stroke::new(1.0, color)));
 }
 
-/// Aviso rápido no topo da janela (ex.: efeito da letra trocado pelas setas).
-/// Diagnóstico das telas (Ctrl+M): no lugar do vídeo e da letra, a identificação desta
-/// tela (monitor, resolução e proporção) e, para comparar, os dados do vídeo
-/// atual em relação a ela (com os mesmos selos laranja da barra). Desenhado
-/// direto no painter, centralizado, sem quebrar linhas.
 /// O contador da barra: "5 / 102" (com filtro, a posição dentro dele).
 fn counter_label(state: &AppState) -> String {
     let (pos, total) = state.position();
@@ -905,6 +900,12 @@ pub fn identify_file(state: &AppState) -> Option<(String, String)> {
     Some((counter_label(state), name.to_string()))
 }
 
+/// Diagnóstico das telas (Ctrl+M): no lugar do vídeo e da letra, a
+/// identificação desta tela (monitor, resolução e proporção) e, para
+/// comparar, os dados do vídeo atual em relação a ela (com os mesmos selos
+/// laranja da barra). Desenhado direto no painter, centralizado, sem quebrar
+/// linhas.
+///
 /// `simulated`: `info.screen` é a tela simulada (janela de monitores), e
 /// não o monitor: a resolução dela sai em amarelo.
 pub fn draw_identify(
@@ -1407,6 +1408,7 @@ pub fn draw_status(ctx: &egui::Context, text: &str) {
         });
 }
 
+/// Aviso rápido no topo da janela (ex.: efeito da letra trocado pelas setas).
 pub fn draw_toast(ctx: &egui::Context, text: &str) {
     egui::Area::new(egui::Id::unique("aviso"))
         .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 30.0))

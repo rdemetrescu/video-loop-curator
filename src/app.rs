@@ -25,6 +25,18 @@ const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
 /// Tempo que os avisos rápidos (estilo, tamanho, slide…) ficam na tela.
 const TOAST_DURATION: Duration = Duration::from_millis(1500);
 
+/// Intervalo dos slides que se pode digitar (t i), em segundos.
+const SLIDE_INTERVAL: std::ops::RangeInclusive<f64> = 0.5..=600.0;
+
+/// Tamanho máximo dos campos do menu: a busca pelo nome e o intervalo
+/// dos slides ("600" ou "2,5").
+const SEARCH_MAX_CHARS: usize = 60;
+const INTERVAL_MAX_CHARS: usize = 5;
+
+/// Quantos vídeos que a análise não conseguiu ler aparecem nas
+/// configurações (o resto vira "… e mais N").
+const LISTED_FAILURES: usize = 5;
+
 /// Estado do app compartilhado entre a janela principal e as de projeção.
 struct Core {
     state: AppState,
@@ -93,6 +105,24 @@ struct Core {
     compress: Option<crate::compress::CompressJob>,
     /// Modo emenda (j) e quando o j foi apertado.
     seam: Option<(crate::seam::Seam, Instant)>,
+    /// Excluídos indo para a lixeira (Shift+X, confirmado).
+    purging: Option<Purging>,
+}
+
+/// O resultado de mandar os excluídos para a lixeira: as falhas (vídeo,
+/// erro), ou o erro de gravar o curadoria.json.
+type PurgeResult = Result<Vec<(String, String)>, String>;
+
+/// Os excluídos indo para a lixeira. Primeiro o mpv fecha o vídeo atual (no
+/// Windows, um arquivo aberto não vai para a lixeira); depois a lixeira roda
+/// numa thread, para a tela não parar.
+struct Purging {
+    dir: PathBuf,
+    plan: crate::curation::PurgePlan,
+    /// O vídeo atual de quando começou, para continuar nele depois.
+    current: Option<String>,
+    /// A thread da lixeira, depois que o mpv fechou o arquivo.
+    job: Option<crate::jobs::Job<Option<PurgeResult>>>,
 }
 
 /// Monitores e projeção em tela cheia (F11, M).
@@ -359,7 +389,8 @@ impl Slides {
             return (slides.into_iter().next().unwrap_or_default(), 0, total);
         }
         if self.timer && !self.suspended {
-            let interval = Duration::from_secs_f64(style.slide_interval_secs.max(0.5));
+            let interval =
+                Duration::from_secs_f64(style.slide_interval_secs.max(*SLIDE_INTERVAL.start()));
             if self.since.elapsed() >= interval {
                 self.index += 1;
                 self.since = Instant::now();
@@ -588,13 +619,12 @@ impl Core {
                     _ => return,
                 };
                 match action {
-                    // A busca: até 60 letras
-                    Action::FieldChar(c) if search => field.insert(c, 60),
-                    // O intervalo: até 5, com uma vírgula só
+                    Action::FieldChar(c) if search => field.insert(c, SEARCH_MAX_CHARS),
+                    // O intervalo: com uma vírgula só
                     Action::FieldChar(c) => {
                         let c = if c == '.' { ',' } else { c };
                         if !(c == ',' && !field.selected && field.text.contains(',')) {
-                            field.insert(c, 5);
+                            field.insert(c, INTERVAL_MAX_CHARS);
                         }
                     }
                     Action::FieldBackspace => field.backspace(),
@@ -621,7 +651,7 @@ impl Core {
                 };
                 self.set_menu(ctx, view::Menu::None);
                 match typed.parse::<f64>() {
-                    Ok(secs) if (0.5..=600.0).contains(&secs) => {
+                    Ok(secs) if SLIDE_INTERVAL.contains(&secs) => {
                         let mut style = self.state.style().clone();
                         style.slide_interval_secs = secs;
                         self.state.set_style(style);
@@ -633,7 +663,14 @@ impl Core {
                         );
                     }
                     _ if typed.is_empty() => {}
-                    _ => self.toast(ctx, "Intervalo inválido (de 0,5 a 600 s)".to_string()),
+                    _ => self.toast(
+                        ctx,
+                        format!(
+                            "Intervalo inválido (de {} a {})",
+                            view::fmt_number(*SLIDE_INTERVAL.start()),
+                            secs_label(*SLIDE_INTERVAL.end())
+                        ),
+                    ),
                 }
             }
             Action::ToggleTextPanel => {
@@ -966,6 +1003,12 @@ impl Core {
                     job.progress() * 100.0
                 ));
             }
+            if let Some(p) = &self.purging {
+                status.push(format!(
+                    "Mandando {} vídeo(s) para a lixeira…",
+                    p.plan.to_delete.len()
+                ));
+            }
             if let Some((done, total)) = self.analysis_job.as_ref().map(|j| j.progress()) {
                 status.push(format!("Analisando os vídeos… {done} de {total}"));
             }
@@ -1045,10 +1088,7 @@ impl Core {
             .count();
         let removed = before + added - names.len();
         self.state.set_videos(names);
-        self.gallery.cells = None;
-        self.gallery.job = None;
-        self.gallery.probes = None;
-        self.panels.purge_plan = None;
+        self.forget_folder_reads();
         self.analysis_check = true;
         let mut parts = Vec::new();
         if added > 0 {
@@ -1098,11 +1138,11 @@ impl Core {
                 if !failed.is_empty() {
                     let mut lines: Vec<String> = failed
                         .iter()
-                        .take(5)
+                        .take(LISTED_FAILURES)
                         .map(|(name, e)| format!("• {}: {}", name, e))
                         .collect();
-                    if failed.len() > 5 {
-                        lines.push(format!("… e mais {}", failed.len() - 5));
+                    if failed.len() > LISTED_FAILURES {
+                        lines.push(format!("… e mais {}", failed.len() - LISTED_FAILURES));
                     }
                     self.analysis_error =
                         Some(format!("Não deu para analisar:\n{}", lines.join("\n")));
@@ -1185,61 +1225,64 @@ impl Core {
         let saved = curation.set_mark(&job.output, mark).and_then(|()| {
             crate::curation::save_curation(&job.dir, &curation).map_err(|e| e.to_string())
         });
-        let filter = self.state.color_filter().map(str::to_string);
-        self.open_folder(ctx, job.dir.clone());
-        if filter
-            .as_ref()
-            .is_some_and(|f| self.state.color_groups().iter().any(|(g, _)| g == f))
-        {
-            self.state.set_color_filter(filter);
-        }
-        self.state.select_name(&job.output);
-        if self.state.current_name() != Some(job.output.as_str()) {
-            // Escondida pelo filtro de cor (ainda sem análise): fica no original
-            self.state.select_name(&job.source);
-        }
+        // A cópia pode estar escondida pelo filtro de cor (ainda sem
+        // análise): aí fica no original
+        self.reload_folder(ctx, job.dir.clone(), &[&job.output, &job.source]);
         match saved {
             Ok(()) => self.toast(ctx, msg),
             Err(e) => self.toast(ctx, format!("{msg}; marcações não copiadas: {e}")),
         }
     }
 
-    /// Manda para a lixeira os vídeos marcados para excluir e recarrega a
-    /// pasta, ficando no vídeo atual se ele continuar existindo.
-    fn purge(&mut self, ctx: &egui::Context, plan: &crate::curation::PurgePlan) {
-        let dir = self.state.video_dir().to_path_buf();
-        let current = self.state.current_name().map(str::to_string);
-        let filter = self.state.color_filter().map(str::to_string);
-        // O mpv segura o arquivo aberto (no Windows, aberto não vai para a
-        // lixeira)
+    /// Shift+X confirmado: para o vídeo e os quadrinhos, que seguram os
+    /// arquivos abertos; [`Core::poll_purge`] continua quando o mpv fechar.
+    fn start_purge(&mut self, plan: crate::curation::PurgePlan) {
+        if self.purging.is_some() {
+            return;
+        }
         if let Some(player) = self.player.as_mut() {
             player.stop();
         }
-        // Os quadrinhos seguram as prévias abertas
         self.gallery.cells = None;
-        let mut curation = self.state.curation().clone();
-        let result = crate::curation::execute_purge(&dir, &mut curation, plan, |path| {
-            // O mpv fecha o arquivo logo depois do stop: tenta mais algumas vezes
-            let mut last = String::new();
-            for _ in 0..10 {
-                match trash::delete(path) {
-                    Ok(()) => return Ok(()),
-                    Err(e) => last = e.to_string(),
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(last)
+        self.purging = Some(Purging {
+            dir: self.state.video_dir().to_path_buf(),
+            plan,
+            current: self.state.current_name().map(str::to_string),
+            job: None,
         });
-        self.open_folder(ctx, dir);
-        if filter
-            .as_ref()
-            .is_some_and(|f| self.state.color_groups().iter().any(|(g, _)| g == f))
-        {
-            self.state.set_color_filter(filter);
-        }
-        if let Some(name) = current {
-            self.state.select_name(&name);
-        }
+    }
+
+    /// Com o arquivo fechado, manda os excluídos para a lixeira (numa
+    /// thread); quando ela termina, recarrega a pasta no mesmo vídeo.
+    fn poll_purge(&mut self, ctx: &egui::Context) {
+        let Some(purging) = self.purging.as_mut() else {
+            return;
+        };
+        let Some(job) = &purging.job else {
+            // O mpv avisa quando fechou (e a tela redesenha)
+            if self.player.as_ref().is_none_or(|p| p.idle()) {
+                let (dir, plan) = (purging.dir.clone(), purging.plan.clone());
+                let mut curation = self.state.curation().clone();
+                let ctx = ctx.clone();
+                purging.job = Some(crate::jobs::Job::spawn(None, move |worker| {
+                    let result = crate::curation::execute_purge(&dir, &mut curation, &plan, |p| {
+                        trash::delete(p).map_err(|e| e.to_string())
+                    });
+                    worker.with(|r| *r = Some(result));
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }));
+            }
+            return;
+        };
+        let Some(result) = job.with(Option::take) else {
+            return;
+        };
+        let Some(Purging {
+            dir, plan, current, ..
+        }) = self.purging.take()
+        else {
+            return;
+        };
         let msg = match result {
             Ok(failures) if failures.is_empty() => {
                 format!("{} vídeo(s) foram para a lixeira", plan.to_delete.len())
@@ -1253,7 +1296,41 @@ impl Core {
             ),
             Err(e) => e,
         };
+        // Pasta trocada no meio: ela é recarregada quando for aberta de novo
+        if dir == self.state.video_dir() {
+            let current: Vec<&str> = current.iter().map(String::as_str).collect();
+            self.reload_folder(ctx, dir, &current);
+        }
         self.toast(ctx, msg);
+    }
+
+    /// Abre de novo a pasta `dir` (depois de gravar ou apagar vídeos), com o
+    /// mesmo filtro de cor, se ele ainda existir, e no primeiro de `prefer`
+    /// que estiver na lista e passar pelos filtros.
+    fn reload_folder(&mut self, ctx: &egui::Context, dir: PathBuf, prefer: &[&str]) {
+        let filter = self.state.color_filter().map(str::to_string);
+        self.open_folder(ctx, dir);
+        if filter
+            .as_ref()
+            .is_some_and(|f| self.state.color_groups().iter().any(|(g, _)| g == f))
+        {
+            self.state.set_color_filter(filter);
+        }
+        for name in prefer {
+            self.state.select_name(name);
+            if self.state.current_name() == Some(*name) {
+                break;
+            }
+        }
+    }
+
+    /// Esquece o que foi lido da pasta para a galeria e para a janela de
+    /// apagar (a pasta mudou ou foi trocada).
+    fn forget_folder_reads(&mut self) {
+        self.gallery.cells = None;
+        self.gallery.job = None;
+        self.gallery.probes = None;
+        self.panels.purge_plan = None;
     }
 
     fn repaint_all(&self, ctx: &egui::Context) {
@@ -1380,7 +1457,7 @@ impl Core {
             if view::draw_purge_panel(ctx, &mut self.panels.purge, plan) {
                 let plan = self.panels.purge_plan.take().unwrap_or_default();
                 self.panels.purge = false;
-                self.purge(ctx, &plan);
+                self.start_purge(plan);
             }
         }
         if self.panels.settings {
@@ -1468,10 +1545,7 @@ impl Core {
         state.display_mode = self.state.display_mode;
         state.lyrics_hidden = self.state.lyrics_hidden;
         state.gallery = self.state.gallery;
-        self.gallery.cells = None;
-        self.gallery.job = None;
-        self.gallery.probes = None;
-        self.panels.purge_plan = None;
+        self.forget_folder_reads();
         self.state = state;
         self.loaded = None;
         self.watch = None;
@@ -1500,7 +1574,6 @@ impl Core {
         }
     }
 
-    /// Abre, troca ou fecha o menu de teclas (aparece em todas as janelas).
     /// Grava as configurações (uma mudança feita por tecla ou na janela de
     /// monitores); se não der, avisa no terminal e segue com elas na memória.
     fn save_settings(&self) {
@@ -1525,6 +1598,7 @@ impl Core {
         Some((frame, sim))
     }
 
+    /// Abre, troca ou fecha o menu de teclas (aparece em todas as janelas).
     fn set_menu(&mut self, ctx: &egui::Context, menu: view::Menu) {
         self.menu = menu;
         self.repaint_everywhere(ctx);
@@ -1597,10 +1671,7 @@ impl Core {
             self.peek = None;
         }
         if self.peek != before {
-            self.repaint_all(ctx);
-            for p in self.projection.ids() {
-                ctx.request_repaint_of(p);
-            }
+            self.repaint_everywhere(ctx);
         }
     }
 
@@ -1629,7 +1700,9 @@ impl Core {
                 self.gallery.job = None;
             }
         }
-        if !self.state.gallery {
+        // Os quadrinhos seguram as prévias abertas enquanto os excluídos vão
+        // para a lixeira
+        if !self.state.gallery || self.purging.is_some() {
             self.gallery.cells = None;
             return;
         }
@@ -1702,7 +1775,6 @@ impl Core {
         }
     }
 
-    /// A página atual da galeria, para desenhar (se ela estiver aberta).
     /// Dados do vídeo atual para a barra. Na galeria o mpv não está tocando
     /// o selecionado: só o tamanho do arquivo.
     fn video_info(&mut self, in_gallery: bool) -> view::VideoInfo {
@@ -1764,6 +1836,7 @@ impl Core {
         }
     }
 
+    /// A página atual da galeria, para desenhar (se ela estiver aberta).
     fn gallery_view(&self) -> Option<view::GalleryView> {
         let g = self.gallery.cells.as_ref()?;
         let page = self.state.gallery_page();
@@ -1813,7 +1886,8 @@ impl Core {
         }
         let held = self.seam.is_some_and(|(s, _)| s.held());
         player.set_pause(self.state.gallery || held);
-        if self.state.gallery {
+        // Apagando os excluídos: nada abre até a lixeira terminar
+        if self.state.gallery || self.purging.is_some() {
             return;
         }
         // None: nenhum vídeo atual (nenhum passa pelos filtros)
@@ -1929,6 +2003,7 @@ impl Core {
         }
         self.check_analysis(ctx);
         self.poll_compress(ctx);
+        self.poll_purge(ctx);
         self.sync_fonts(ctx);
         self.poll_seam();
         self.slides.suspend(self.seam.is_some());
@@ -2053,6 +2128,7 @@ impl CuratorApp {
             panels: Panels::default(),
             slides: Slides::new(),
             gallery: GalleryRuntime {
+                // Até a janela condutora medir os quadrinhos: o tamanho das prévias
                 cell_px: 480.0,
                 ..Default::default()
             },
@@ -2078,6 +2154,7 @@ impl CuratorApp {
             compress: None,
             settings,
             seam: None,
+            purging: None,
         };
         CuratorApp {
             core: Arc::new(CoreCell(Mutex::new(core))),

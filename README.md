@@ -192,7 +192,7 @@ aparecem em verde, e a que apaga, em vermelho)
 | r | Tela simulada na projeção: o maior possível / tamanho real |
 | Ctrl+M | Diagnóstico das telas (veja Dados do vídeo e da tela). Ctrl+M de novo ou Esc sai |
 | Esc | Volta um passo: sai do diagnóstico das telas ou do menu de texto; fecha a janela aberta; sai do modo emenda (j); sai da galeria (ou volta para ela, se o vídeo foi aberto por lá); para a projeção. Não fecha o app: para sair, feche a janela |
-| ? ou F1 | Lista de todos os atalhos (teclas e cliques). Esc ou ? de novo fecha |
+| ? ou F1 | Lista de todos os atalhos (teclas e cliques). Esc, ? ou F1 de novo fecha |
 | Tab / Shift+Tab | Nas janelas: passa de um controle a outro (veja Janelas pelo teclado, logo abaixo) |
 
 Só uma janela (fonte, texto, filtros, monitores, apagar, configurações) fica

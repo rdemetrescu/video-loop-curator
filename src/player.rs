@@ -247,6 +247,10 @@ struct Shared {
     /// manda as do anterior misturadas com as do novo.
     fresh: AtomicBool,
     error: Mutex<Option<String>>,
+    /// O mpv está sem arquivo aberto (`idle-active`): depois do `stop`, é
+    /// quando o vídeo já pode ir para a lixeira (no Windows, um arquivo
+    /// aberto não vai).
+    idle: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -255,6 +259,7 @@ const OBSERVE_DHEIGHT: u64 = 2;
 const OBSERVE_FPS: u64 = 3;
 const OBSERVE_DURATION: u64 = 4;
 const OBSERVE_TIME_POS: u64 = 5;
+const OBSERVE_IDLE: u64 = 6;
 const REPLY_LOADFILE: u64 = 10;
 
 /// IMPORTANTE: a thread de render (a da interface) nunca faz chamadas
@@ -377,6 +382,12 @@ impl Player {
                 c"time-pos".as_ptr(),
                 sys::mpv_format_MPV_FORMAT_DOUBLE,
             );
+            sys::mpv_observe_property(
+                h,
+                OBSERVE_IDLE,
+                c"idle-active".as_ptr(),
+                sys::mpv_format_MPV_FORMAT_FLAG,
+            );
         }
 
         let shared = Arc::new(Shared::default());
@@ -423,6 +434,7 @@ impl Player {
         // tudo de uma vez). A duração zera, para o modo emenda e a barra de
         // progresso esperarem a do novo.
         self.shared.fresh.store(false, Ordering::Relaxed);
+        self.shared.idle.store(false, Ordering::Relaxed);
         self.shared.duration_bits.store(0, Ordering::Relaxed);
         self.shared
             .time_pos_bits
@@ -446,12 +458,18 @@ impl Player {
         }
     }
 
-    /// Para o vídeo e fecha o arquivo (no Windows, um arquivo aberto não pode
-    /// ir para a lixeira).
+    /// Para o vídeo e fecha o arquivo (assíncrono: [`Player::idle`] diz
+    /// quando ele fechou).
     pub fn stop(&mut self) {
         let mut args = [c"stop".as_ptr(), std::ptr::null()];
         // SAFETY: argumentos válidos durante a chamada (o mpv os copia).
-        unsafe { sys::mpv_command(self.handle(), args.as_mut_ptr()) };
+        unsafe { sys::mpv_command_async(self.handle(), 0, args.as_mut_ptr()) };
+    }
+
+    /// O mpv está sem arquivo aberto (depois do `stop`, quando o arquivo já
+    /// fechou).
+    pub fn idle(&self) -> bool {
+        self.shared.idle.load(Ordering::Relaxed)
     }
 
     pub fn set_speed(&mut self, speed: f64) {
@@ -462,21 +480,7 @@ impl Player {
 
     /// Pausa ou continua (a galeria pausa o vídeo grande enquanto aberta).
     pub fn set_pause(&mut self, pause: bool) {
-        if self.paused == pause {
-            return;
-        }
-        let mut value: c_int = pause.into();
-        // SAFETY: o mpv copia o valor antes de retornar.
-        let err = unsafe {
-            sys::mpv_set_property_async(
-                self.handle(),
-                0,
-                c"pause".as_ptr(),
-                sys::mpv_format_MPV_FORMAT_FLAG,
-                &mut value as *mut c_int as *mut c_void,
-            )
-        };
-        if err >= 0 {
+        if self.paused != pause && self.set_flag(c"pause", pause) {
             self.paused = pause;
         }
     }
@@ -599,13 +603,13 @@ impl Player {
         err >= 0
     }
 
-    /// Tamanho do vídeo atual (após rotação/aspecto), se já conhecido.
     /// Se as medidas (tamanho, fps, duração) já são as do vídeo atual (veja
     /// `Shared::fresh`).
     pub fn measures_fresh(&self) -> bool {
         self.shared.fresh.load(Ordering::Relaxed)
     }
 
+    /// Tamanho do vídeo atual (após rotação/aspecto), se já conhecido.
     pub fn video_size(&self) -> Option<(i32, i32)> {
         let w = self.shared.width.load(Ordering::Relaxed);
         let h = self.shared.height.load(Ordering::Relaxed);
@@ -844,6 +848,11 @@ fn event_loop(
                         shared.time_pos_bits.store(pos.to_bits(), Ordering::Relaxed);
                         continue;
                     }
+                    OBSERVE_IDLE => {
+                        let idle = prop.format == sys::mpv_format_MPV_FORMAT_FLAG
+                            && unsafe { *(prop.data as *const c_int) } != 0;
+                        shared.idle.store(idle, Ordering::Relaxed);
+                    }
                     _ => {}
                 }
                 wake();
@@ -893,13 +902,30 @@ fn event_loop(
                             h,
                             name.as_ptr(),
                             sys::mpv_format_MPV_FORMAT_INT64,
-                            &mut v as *mut i64 as *mut std::ffi::c_void,
+                            &mut v as *mut i64 as *mut c_void,
                         )
                     };
                     if err >= 0 {
                         v
                     } else {
                         0
+                    }
+                };
+                let get_double = |name: &CStr| {
+                    let mut v: f64 = 0.0;
+                    // SAFETY: handle válido; `v` vive durante a chamada.
+                    let err = unsafe {
+                        sys::mpv_get_property(
+                            h,
+                            name.as_ptr(),
+                            sys::mpv_format_MPV_FORMAT_DOUBLE,
+                            &mut v as *mut f64 as *mut c_void,
+                        )
+                    };
+                    if err >= 0 {
+                        v
+                    } else {
+                        0.0
                     }
                 };
                 // Na troca, o mpv manda uma reconfiguração antes de abrir o novo
@@ -921,30 +947,12 @@ fn event_loop(
                     shared.width.store(w, Ordering::Relaxed);
                     shared.height.store(hh, Ordering::Relaxed);
                 }
-                let mut fps: f64 = 0.0;
-                // SAFETY: handle válido; `fps` vive durante a chamada.
-                let err = unsafe {
-                    sys::mpv_get_property(
-                        h,
-                        c"container-fps".as_ptr(),
-                        sys::mpv_format_MPV_FORMAT_DOUBLE,
-                        &mut fps as *mut f64 as *mut std::ffi::c_void,
-                    )
-                };
-                if err >= 0 && fps > 0.0 {
+                let fps = get_double(c"container-fps");
+                if fps > 0.0 {
                     shared.fps_bits.store(fps.to_bits(), Ordering::Relaxed);
                 }
-                let mut duration: f64 = 0.0;
-                // SAFETY: idem.
-                let err = unsafe {
-                    sys::mpv_get_property(
-                        h,
-                        c"duration".as_ptr(),
-                        sys::mpv_format_MPV_FORMAT_DOUBLE,
-                        &mut duration as *mut f64 as *mut std::ffi::c_void,
-                    )
-                };
-                if err >= 0 && duration > 0.0 {
+                let duration = get_double(c"duration");
+                if duration > 0.0 {
                     shared
                         .duration_bits
                         .store(duration.to_bits(), Ordering::Relaxed);

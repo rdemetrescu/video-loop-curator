@@ -102,10 +102,6 @@ impl Scene {
     }
 }
 
-/// Desenha a janela principal conforme o modo de exibição (ou a galeria).
-///
-/// `peek`: Shift segurado (em qualquer janela) espia as informações nos modos
-/// mais limpos do H.
 /// Ctrl+Clique: o vídeo no gerenciador de arquivos; Shift+Clique: os vídeos
 /// que passam pelos filtros. Chamado num clique; sem modificador, nada.
 pub(super) fn reveal_click(ui: &egui::Ui) -> Option<Action> {
@@ -121,6 +117,10 @@ pub(super) fn reveal_click(ui: &egui::Ui) -> Option<Action> {
     }
 }
 
+/// Desenha a janela principal conforme o modo de exibição (ou a galeria).
+///
+/// `peek`: Shift segurado (em qualquer janela) espia as informações nos modos
+/// mais limpos do H.
 pub fn draw_main(
     ui: &mut egui::Ui,
     state: &AppState,

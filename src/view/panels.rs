@@ -629,7 +629,7 @@ pub enum SettingsEvent {
 pub const YOUTUBE_BITRATES_URL: &str =
     "https://support.google.com/youtube/answer/1722171?hl=pt-BR#zippy=%2Ctaxa-de-bits";
 
-/// Nome e versão do app ("Curador de Vídeos em Loop 0.5.0"), para a lista
+/// Nome e versão do app ("Curador de Vídeos em Loop" e a do Cargo.toml), para a lista
 /// de atalhos, as configurações e o --version: quem testa sabe qual .exe
 /// está rodando.
 pub fn app_version() -> &'static str {

@@ -28,54 +28,22 @@ mod watch;
 use std::{env, path::PathBuf, process};
 
 fn print_help() {
+    // As teclas: a mesma lista da janela de atalhos (? ou F1)
+    let mut keys = String::new();
+    for (title, items) in view::SHORTCUTS {
+        keys += &format!("\n{title}:\n");
+        for (k, what) in *items {
+            keys += &format!("  {:<14} {what}\n", k.join(" "));
+        }
+    }
     println!(
         "Uso: video-loop-curator [PASTA] [opções]
 
 Sem opções, abre o curador numa janela nativa. Sem PASTA, usa a última pasta
 aberta ou pergunta qual é (Ctrl+O troca a pasta com o app aberto).
 
-Teclas:
-  ← →     Trocar vídeo           Espaço  Selecionar      x  Marcar para excluir
-  e d c b Tags escurecer/devagar/contador/letra-preta (letra preta neste vídeo)
-  ↑ ↓     Estilo da letra        l       Esconde/mostra a letra
-  t       Menu de texto (aparece na tela; a próxima tecla escolhe):
-            e  Editar o texto (Ctrl+S salva, Esc descarta)
-            f  Fonte da letra (↑ ↓ percorrem as fontes, ← → tamanho da letra)
-            n  Próximo slide     p  Slide anterior (desligam o temporizador)
-            t  Liga/desliga o temporizador dos slides
-            i  Intervalo dos slides: digite os segundos e Enter (liga o temporizador)
-  PgDn PgUp  Próximo / anterior slide (o passador de slides sem fio)
-  h       Modo de exibição       m       Monitores       F11  Projetar/parar
-          (com a janela de monitores aberta, 1 2 3… ligam/desligam cada monitor)
-  Ctrl+O  Trocar a pasta dos vídeos
-  Ctrl+Clique  Mostra o vídeo (na galeria, o clicado) no gerenciador de arquivos
-  Shift+Clique Mostra os vídeos que passam pelos filtros, todos selecionados
-  s       Vídeo preenchendo a tela (corta o que sobra) ↔ no tamanho original
-          (na proporção dele, sem ampliar; reduzido se não couber; bordas pretas)
-  Shift   (segurado) espia indicadores e informações nos modos mais limpos do h
-  Ctrl+M  Diagnóstico das telas: cada uma mostra o monitor, a resolução e a
-          proporção dela, e as do vídeo para comparar (Ctrl+M ou Esc sai)
-  f       Filtros (avaliação, tipo, emenda do loop e cor). Com a janela
-          aberta: a avaliação (todos → favoritos → excluídos → não
-          avaliados), t tipo (todos → fundos → contadores), l emenda (todos
-          → com corte → sem corte), ↑ ↓ cor
-  /       Busca pelo nome (parte do nome, sem ligar para maiúsculas e acentos)
-  Shift+F Desliga todos os filtros e a busca
-  Shift+C Grava uma cópia mais leve do vídeo atual (mesma resolução e fps)
-  Shift+S Grava uma cópia sem som do vídeo atual (a imagem como está)
-  p       Barra de progresso embaixo do vídeo (liga/desliga)
-  j       Toca a emenda do loop (2 s do fim e 2 s do começo); Esc sai
-  Ctrl+,  Configurações: alerta de taxa de bits, análise dos vídeos e decodificação
-  Shift+X Apagar os excluídos (vão para a lixeira)
-  g       Galeria: grade com vários vídeos (setas escolhem, Enter abre,
-          PageUp/PageDown página, Home/End primeiro/último, + − tamanho
-          da grade, Esc ou g volta)
-  ? F1    Lista de todos os atalhos (teclas e cliques)
-  Esc  Sai do diagnóstico das telas; fecha a janela aberta
-       (fonte/texto/filtros/monitores/apagar/configurações); sai do
-       modo emenda (j); senão sai da galeria (ou volta a ela); senão
-       para a projeção
-
+Teclas (no app, ? ou F1 mostra esta lista):
+{keys}
 Opções:
   --purge     Apaga DE VEZ os vídeos marcados com \"excluir\" e remove do
               {f} as entradas de vídeos que não existem mais
@@ -91,7 +59,7 @@ Opções:
               Mostra a versão do app
   -h, --help  Mostra esta ajuda",
         f = curation::CURATION_FILE,
-        a = colors::ANALYSIS_FILE
+        a = colors::ANALYSIS_FILE,
     );
 }
 
@@ -189,10 +157,10 @@ fn main() {
     }
 
     folder::remember(&video_dir);
-    println!("📂 Lendo vídeos de: {:?}", video_dir);
+    println!("📂 Lendo vídeos de: {}", video_dir.display());
     println!(
-        "📝 Marcações em: {:?}",
-        video_dir.join(curation::CURATION_FILE)
+        "📝 Marcações em: {}",
+        video_dir.join(curation::CURATION_FILE).display()
     );
 
     diag::step("marcações lidas");

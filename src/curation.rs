@@ -193,7 +193,7 @@ pub fn human_size(bytes: u64) -> String {
 
 /// O que o purge faria: vídeos marcados para excluir que existem no disco
 /// (com o tamanho) e entradas do JSON cujo arquivo não existe mais.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PurgePlan {
     pub to_delete: Vec<(String, u64)>,
     pub orphans: Vec<String>,

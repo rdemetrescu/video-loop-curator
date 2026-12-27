@@ -233,7 +233,8 @@ pub struct AppState {
     style: LyricsStyle,
     /// Cores dos vídeos (`--analisar`), se já analisadas.
     analysis: Option<Analysis>,
-    /// Grupo de cor filtrado (janela V): ← → só passam pelos vídeos dele.
+    /// Grupo de cor filtrado (janela de filtros): ← → só passam pelos vídeos
+    /// dele.
     color_filter: Option<String>,
     rating_filter: RatingFilter,
     kind_filter: KindFilter,
@@ -326,7 +327,7 @@ impl AppState {
         }
     }
 
-    /// Mantém o tamanho da grade e os filtros de avaliação e tipo (ex.: ao
+    /// Mantém o tamanho da grade e os filtros de avaliação, tipo e emenda (ex.: ao
     /// trocar de pasta ou recarregar depois de apagar os excluídos).
     pub fn with_grid_of(mut self, other: &AppState) -> Self {
         self.grid = other.grid;
@@ -576,8 +577,6 @@ impl AppState {
             .count()
     }
 
-    /// Depois de mudar um filtro: vai para o primeiro vídeo que passa (1/N).
-    /// Sem nenhum, fica onde está.
     /// Filtro trocado: vai para o primeiro vídeo que passa. Se nenhum passa,
     /// fica sem vídeo atual (o de antes não continua tocando).
     fn after_filter_change(&mut self) {
@@ -607,7 +606,7 @@ impl AppState {
 
     /// Opções de cor da janela de filtros: todas (None) e depois os grupos, do maior
     /// para o menor, com quantos vídeos cada uma mostraria (com os filtros de
-    /// avaliação e tipo como estão).
+    /// avaliação, tipo e emenda como estão).
     pub fn color_options(&self) -> Vec<(Option<String>, usize)> {
         let probe = self.filters_probe();
         let mut options = vec![(

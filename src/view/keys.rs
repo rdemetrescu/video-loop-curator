@@ -31,22 +31,6 @@ pub enum Win {
 }
 
 impl Win {
-    /// As teclas que a janela não usa passam para os atalhos do vídeo atrás
-    /// dela? As de navegação (setas, Tab, Espaço, Enter, Home, End,
-    /// PageUp, PageDown e Esc) nunca passam: são da janela.
-    pub fn bubbles(self) -> bool {
-        match self {
-            Win::Fonts
-            | Win::Filters
-            | Win::Monitors
-            | Win::Settings
-            | Win::Text
-            | Win::Purge
-            | Win::Prompt
-            | Win::Help => false,
-        }
-    }
-
     /// A janela tem uma lista principal, que recebe as setas quando nada
     /// tem o foco (ver `ListBox::default_focus`). Nas outras, a primeira
     /// seta entra nos controles.
@@ -315,13 +299,8 @@ fn is_navigation(key: Key) -> bool {
 /// `widgets` as tratam ao desenhar). Aqui só viram ações o Esc, as teclas
 /// que a janela anuncia (a, t, l nos filtros; 1 a 9, v, r nos monitores...),
 /// a tecla que abriu a janela (que a fecha), ?/F1 e os atalhos com Ctrl.
-/// As outras passam para o vídeo só se a janela deixa ([`Win::bubbles`]).
+/// As outras não fazem nada: não passam para o vídeo atrás.
 pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
-    window_actions_with(ctx, win, win.bubbles())
-}
-
-/// [`window_actions`] com `bubbles` à parte (para os testes).
-fn window_actions_with(ctx: &egui::Context, win: Win, bubbles: bool) -> Vec<Action> {
     // O Esc com um combo aberto fecha só o combo (o egui cuida dele)
     let popup = egui::Popup::is_any_open(ctx);
     let nothing_focused = ctx.memory(|m| m.focused()).is_none();
@@ -364,13 +343,7 @@ fn window_actions_with(ctx: &egui::Context, win: Win, bubbles: bool) -> Vec<Acti
                 _ if repeat => None,
                 Key::Questionmark | Key::F1 => Some(Action::ToggleHelpPanel),
                 Key::Slash if m.shift => Some(Action::ToggleHelpPanel),
-                _ => {
-                    let own = window_key(win, key, m, plain);
-                    if own.is_none() && bubbles {
-                        out.extend(main_key(key, m, repeat, false));
-                    }
-                    own
-                }
+                _ => window_key(win, key, m, plain),
             };
             out.extend(action);
         }
@@ -588,29 +561,6 @@ mod tests {
         let filters = |k| actions(vec![key(k, NONE)], Keys::Window(Win::Filters), &Menu::None);
         assert_eq!(filters(Key::Num1), []);
         assert_eq!(filters(Key::F), [Action::ToggleFilterPanel]);
-    }
-
-    #[test]
-    /// Numa janela que deixa passar, as teclas que ela não usa viram atalhos
-    /// do vídeo; as de navegação nunca passam.
-    fn janela_que_deixa_passar() {
-        let ctx = egui::Context::default();
-        let mut out = Vec::new();
-        let input = egui::RawInput {
-            events: vec![key(Key::X, NONE), key(Key::Space, NONE), key(Key::M, NONE)],
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| {
-            out = window_actions_with(ui.ctx(), Win::Monitors, true);
-        });
-        output.textures_delta.clear();
-        assert_eq!(
-            out,
-            [
-                Action::ToggleStatus(Status::Excluir),
-                Action::ToggleMonitorPanel
-            ]
-        );
     }
 
     /// Roda quadros com dois botões, com as teclas de `events` no segundo.
