@@ -764,10 +764,10 @@ Actions para com um erro e não publica nada.
 
 ```bash
 git add Cargo.toml Cargo.lock CHANGELOG.md
-git commit -m "Versão 0.5.0"
+git commit -m "Versão 0.5.1"
 git push
-git tag v0.5.0
-git push origin v0.5.0
+git tag v0.5.1
+git push origin v0.5.1
 ```
 
 Pela aba Actions do GitHub ("Run workflow"), ele só gera os pacotes, sem
