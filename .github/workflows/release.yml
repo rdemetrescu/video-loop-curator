@@ -66,17 +66,23 @@ jobs:
           path: target/video-loop-curator-*-linux-x86_64.tar.gz
 
   windows:
-    # Compilado no Linux com o mingw (o mesmo caminho do README)
+    # Compilado no Linux com o mingw (o mesmo caminho do README), dentro de um
+    # Ubuntu 26.04: o Rust 1.101 ou mais novo precisa do ld do mingw 2.44 ou
+    # mais novo, e o do Ubuntu 24.04 é o 2.41 (o .exe trava ao abrir no
+    # Windows; ver packaging/windows.sh). O contêiner vem vazio, por isso a
+    # lista inclui o básico (git, curl, python3, gcc)
     needs: versao
     runs-on: ubuntu-24.04
+    container: ubuntu:26.04
     steps:
-      - uses: actions/checkout@v7
       - name: Dependências
-        run: sudo apt-get update && sudo apt-get install -y mingw-w64 p7zip-full zip unzip
-      # 1.100.1: a última sem o TLS nativo no windows-gnu. Do Rust 1.101 em
-      # diante, o ld do mingw precisa ser 2.44 ou mais novo; o do Ubuntu 24.04
-      # é o 2.41, e o .exe trava ao abrir no Windows (ver packaging/windows.sh)
-      - uses: dtolnay/rust-toolchain@1.100.1
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y mingw-w64 p7zip-full zip unzip curl python3 git ca-certificates build-essential
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2

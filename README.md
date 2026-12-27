@@ -747,10 +747,11 @@ Os pacotes da página de Releases são montados por dois scripts:
 - `packaging/windows.sh`: compila o `.exe` (no Linux, com o mingw), baixa o
   `libmpv-2.dll` mais novo (shinchiro/mpv-winbuild-cmake) e o ffmpeg estável
   mais novo (BtbN/FFmpeg-Builds), e monta o zip com um `LEIA-ME.txt` que traz
-  as licenças. Precisa de `mingw-w64`, `p7zip-full`, `zip` e `unzip`. Com o
-  Rust 1.101 ou mais novo, o `ld` do mingw tem que ser 2.44 ou mais novo (o
-  do Ubuntu 24.04 é antigo; o Actions usa o Rust 1.100.1): senão o `.exe`
-  trava ao abrir no Windows, e o script para com um erro.
+  as licenças. Precisa de `mingw-w64`, `p7zip-full`, `zip`, `unzip`, `curl`
+  e `python3`. Com o Rust 1.101 ou mais novo, o `ld` do mingw tem que ser
+  2.44 ou mais novo (o do Ubuntu 24.04 é antigo; o Actions compila num
+  contêiner Ubuntu 26.04): senão o `.exe` trava ao abrir no Windows, e o
+  script para com um erro.
 - `packaging/linux.sh`: compila e monta o `tar.gz`, com o ícone e o
   `instalar-atalho.sh`, que cria o atalho no menu de aplicativos.
 
