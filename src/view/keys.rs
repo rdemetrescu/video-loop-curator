@@ -311,18 +311,7 @@ pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
             let ctrl = m.ctrl || m.command || m.mac_cmd;
             let plain = !ctrl && !m.alt && !m.shift;
             let action = match key {
-                _ if ctrl || m.alt => {
-                    if ctrl && !m.alt && !m.shift && !repeat {
-                        match key {
-                            Key::M => Some(Action::ToggleIdentify),
-                            Key::O => Some(Action::ChangeFolder),
-                            Key::Comma => Some(Action::ToggleSettingsPanel),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    }
-                }
+                _ if ctrl || m.alt => ctrl_key(key, m, repeat),
                 Key::Escape if popup => None,
                 Key::Escape => Some(Action::Escape),
                 // Sem nada com foco, a primeira seta entra nos controles
@@ -341,8 +330,7 @@ pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
                 }
                 _ if is_navigation(key) => None,
                 _ if repeat => None,
-                Key::Questionmark | Key::F1 => Some(Action::ToggleHelpPanel),
-                Key::Slash if m.shift => Some(Action::ToggleHelpPanel),
+                _ if is_help(key, m) => Some(Action::ToggleHelpPanel),
                 _ => window_key(win, key, m, plain),
             };
             out.extend(action);
@@ -389,32 +377,40 @@ fn monitor_number(key: Key) -> Option<usize> {
     NUMBERS.iter().position(|k| *k == key).map(|i| i + 1)
 }
 
-/// Os atalhos do vídeo e da galeria (nenhuma janela aberta, ou uma que
-/// deixa as teclas passarem).
+/// Os atalhos com Ctrl que valem em qualquer lugar: M o diagnóstico das
+/// telas, O trocar a pasta e vírgula as configurações.
+fn ctrl_key(key: Key, m: egui::Modifiers, repeat: bool) -> Option<Action> {
+    let ctrl = m.ctrl || m.command || m.mac_cmd;
+    if !ctrl || m.alt || m.shift || repeat {
+        return None;
+    }
+    match key {
+        Key::M => Some(Action::ToggleIdentify),
+        Key::O => Some(Action::ChangeFolder),
+        Key::Comma => Some(Action::ToggleSettingsPanel),
+        _ => None,
+    }
+}
+
+/// ? (no teclado brasileiro, Shift+/) ou F1: a lista de atalhos.
+fn is_help(key: Key, m: egui::Modifiers) -> bool {
+    matches!(key, Key::Questionmark | Key::F1) || (key == Key::Slash && m.shift)
+}
+
+/// Os atalhos do vídeo e da galeria (nenhuma janela aberta).
 fn main_key(key: Key, m: egui::Modifiers, repeat: bool, grid: bool) -> Vec<Action> {
     let ctrl = m.ctrl || m.command || m.mac_cmd;
     if ctrl || m.alt {
-        let mut out = Vec::new();
         // Ctrl++ / Ctrl+−: a grade da galeria, como o zoom dos navegadores
         // (o + pede Shift em muitos teclados)
         if ctrl && !m.alt && grid {
             match key {
-                Key::Plus | Key::Equals => out.push(Action::GridZoom(1)),
-                Key::Minus => out.push(Action::GridZoom(-1)),
+                Key::Plus | Key::Equals => return vec![Action::GridZoom(1)],
+                Key::Minus => return vec![Action::GridZoom(-1)],
                 _ => {}
             }
         }
-        // Ctrl+M o diagnóstico das telas, Ctrl+O trocar a pasta e Ctrl+, as
-        // configurações
-        if ctrl && !m.alt && !m.shift && !repeat {
-            match key {
-                Key::M => out.push(Action::ToggleIdentify),
-                Key::O => out.push(Action::ChangeFolder),
-                Key::Comma => out.push(Action::ToggleSettingsPanel),
-                _ => {}
-            }
-        }
-        return out;
+        return ctrl_key(key, m, repeat).into_iter().collect();
     }
     let action = match key {
         Key::ArrowRight if grid => Some(Action::GridMove(1, 0)),
@@ -460,20 +456,9 @@ fn main_key(key: Key, m: egui::Modifiers, repeat: bool, grid: bool) -> Vec<Actio
         Key::F11 => Some(Action::ToggleProjection),
         Key::R => Some(Action::ToggleSimulatedSize),
         Key::V => Some(Action::ToggleSimulation),
-        // ? (no teclado brasileiro, Shift+/) ou F1: lista de atalhos
-        Key::Questionmark | Key::F1 => Some(Action::ToggleHelpPanel),
-        Key::Slash if m.shift => Some(Action::ToggleHelpPanel),
+        _ if is_help(key, m) => Some(Action::ToggleHelpPanel),
         // /: busca pelo nome
         Key::Slash => Some(Action::StartSearch),
-        Key::Num1
-        | Key::Num2
-        | Key::Num3
-        | Key::Num4
-        | Key::Num5
-        | Key::Num6
-        | Key::Num7
-        | Key::Num8
-        | Key::Num9 => monitor_number(key).map(Action::ToggleMonitor),
         Key::Escape => Some(Action::Escape),
         _ => None,
     };

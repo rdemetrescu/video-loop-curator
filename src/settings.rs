@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 const SETTINGS_FILE: &str = "configuracoes.json";
 
 /// Quando a taxa de bits do vídeo fica em vermelho (ver
-/// [`crate::view::heavy_limit_mbps`]).
+/// [`crate::video_info::heavy_limit_mbps`]).
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum BitrateAlert {
@@ -158,26 +158,11 @@ impl Default for Settings {
 
 /// Carrega as configurações gravadas; sem arquivo (ou inválido), o padrão.
 pub fn load() -> Settings {
-    let Some(path) = crate::style::config_dir().map(|d| d.join(SETTINGS_FILE)) else {
-        return Settings::default();
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            eprintln!("⚠️  {} inválido, usando o padrão: {}", path.display(), e);
-            Settings::default()
-        }),
-        Err(_) => Settings::default(),
-    }
+    crate::config::load(SETTINGS_FILE)
 }
 
 pub fn save(settings: &Settings) -> Result<(), String> {
-    let dir = crate::style::config_dir().ok_or("pasta de configuração desconhecida")?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    let path = dir.join(SETTINGS_FILE);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::config::save(SETTINGS_FILE, settings)
 }
 
 #[cfg(test)]

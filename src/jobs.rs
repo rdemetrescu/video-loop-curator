@@ -1,9 +1,18 @@
-//! Trabalho em segundo plano com progresso (análise de cores, prévias da
-//! galeria): uma thread que atualiza um estado compartilhado, lido pela
+//! Trabalho em segundo plano com progresso (análise, prévias da galeria,
+//! cópias, lixeira): uma thread que atualiza um estado compartilhado, lido pela
 //! interface a cada quadro, e que pode ser cancelada.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// O que falhou num trabalho com vários vídeos: (vídeo, erro).
+pub type Failures = Vec<(String, String)>;
+
+/// Metade dos núcleos (ao menos 1), para o trabalho em segundo plano não
+/// disputar com o vídeo que está tocando.
+pub fn half_cores() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1))
+}
 
 /// Um trabalho rodando numa thread. Descartá-lo pede o cancelamento (o
 /// trabalho decide quando parar, consultando [`Worker::cancelled`]).

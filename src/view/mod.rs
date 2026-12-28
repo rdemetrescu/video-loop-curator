@@ -3,7 +3,8 @@
 //! - [`scene`]: vídeo, escurecimento, letra e borda de excluído;
 //! - [`hud`]: barra, indicadores, paleta e avisos;
 //! - [`panels`]: janelas de monitores, fonte, texto, filtros, apagar e
-//!   configurações;
+//!   atalhos;
+//! - [`settings`]: a janela de configurações;
 //! - [`gallery`]: a grade da galeria;
 //! - [`keys`]: o mapa de teclas;
 //! - [`widgets`]: lista, opções e combo com o teclado de um app de desktop.
@@ -13,6 +14,7 @@ mod hud;
 mod keys;
 mod panels;
 mod scene;
+mod settings;
 mod widgets;
 
 pub use gallery::*;
@@ -20,6 +22,7 @@ pub use hud::*;
 pub use keys::*;
 pub use panels::*;
 pub use scene::*;
+pub use settings::*;
 pub use widgets::*;
 
 use crate::curation::Status;
@@ -30,6 +33,7 @@ use crate::state::{
     TAG_ESCURECER, TAG_LETRA_PRETA,
 };
 use crate::style::{FontChoice, LyricsStyle};
+use crate::video_info::{fmt_number, mbps_label, size_label, Alert, VideoInfo};
 use eframe::egui::{
     self, text::LayoutJob, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Key, Margin,
     Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextFormat, Vec2,

@@ -16,7 +16,7 @@ const LOG_FILE: &str = "abertura.log";
 static LOG: Mutex<Option<(std::fs::File, Instant)>> = Mutex::new(None);
 
 fn log_path() -> Option<PathBuf> {
-    crate::style::config_dir().map(|d| d.join(LOG_FILE))
+    crate::config::config_dir().map(|d| d.join(LOG_FILE))
 }
 
 /// Começa o registro e passa a mostrar os erros que fecham o app. Chamar

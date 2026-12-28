@@ -41,7 +41,7 @@ unsafe extern "C" fn on_update(ctx: *mut c_void) {
 
 /// Arquivo de registro do mpv, na pasta de configuração do app.
 pub fn log_path() -> Option<std::path::PathBuf> {
-    crate::style::config_dir().map(|d| d.join("mpv.log"))
+    crate::config::config_dir().map(|d| d.join("mpv.log"))
 }
 
 /// Tamanho máximo do registro: o resto da sessão não é gravado.
@@ -547,6 +547,17 @@ impl Player {
         ];
         // SAFETY: argumentos válidos durante a chamada (o mpv os copia).
         unsafe { sys::mpv_command_async(self.handle(), 0, args.as_mut_ptr()) };
+    }
+
+    /// Resolução, fps e duração do vídeo atual, o que já se sabe (o som, o
+    /// mpv não toca: não é medido aqui).
+    pub fn measures(&self) -> crate::ffmpeg::Probe {
+        crate::ffmpeg::Probe {
+            size: self.video_size(),
+            fps: self.fps(),
+            duration: self.duration(),
+            audio: false,
+        }
     }
 
     /// fps do vídeo atual, se conhecido.

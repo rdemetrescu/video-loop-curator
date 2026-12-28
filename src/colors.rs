@@ -8,7 +8,7 @@
 //! só vídeos realmente sem cor ficam em "Sem cor".
 
 use crate::ffmpeg::tool;
-use crate::jobs::{for_each_parallel, Job};
+use crate::jobs::{for_each_parallel, half_cores, Failures, Job};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -132,14 +132,6 @@ impl Analysis {
                 None
             }
         }
-    }
-
-    fn save(&self, video_dir: &Path) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let path = video_dir.join(ANALYSIS_FILE);
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
     pub fn family(&self, video: &str) -> Option<&str> {
@@ -471,7 +463,7 @@ pub enum Progress<'a> {
 
 /// A análise e os vídeos que falharam (nome e erro), ou o erro que impediu
 /// tudo (sem ffmpeg, não gravou o arquivo).
-pub type AnalysisResult = Result<(Analysis, Vec<(String, String)>), String>;
+pub type AnalysisResult = Result<(Analysis, Failures), String>;
 
 /// Analisa os vídeos novos ou alterados (em paralelo), tira os que não
 /// existem mais e grava `analise.json`. Devolve a análise e os que falharam
@@ -526,12 +518,9 @@ pub fn analyze_folder(
     let results = Mutex::new(Vec::new());
     // Metade dos núcleos: a análise roda sozinha em segundo plano e não pode
     // disputar com o vídeo que está tocando
-    let workers = std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).max(1))
-        .unwrap_or(2);
     for_each_parallel(
         &todo,
-        workers,
+        half_cores(),
         || false,
         |(name, bytes, previous)| {
             let result = analyze_video(&video_dir.join(name), *bytes, previous.as_ref());
@@ -564,7 +553,7 @@ pub fn analyze_folder(
     // Numa pasta só de leitura (pendrive protegido, rede), a análise vale
     // enquanto o app estiver aberto: o erro vai junto com os que falharam
     if !todo.is_empty() || removed {
-        if let Err(e) = analysis.save(video_dir) {
+        if let Err(e) = crate::config::write_json(video_dir, ANALYSIS_FILE, &analysis) {
             failed.push((
                 ANALYSIS_FILE.to_string(),
                 format!("não deu para gravar: {e}"),
@@ -574,14 +563,15 @@ pub fn analyze_folder(
     Ok((analysis, failed))
 }
 
-/// Grupos de cor da análise, do maior para o menor.
-pub fn group_counts(analysis: &Analysis) -> Vec<(&str, usize)> {
-    let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
-    for v in analysis.videos.values() {
-        *groups.entry(v.familia.as_str()).or_default() += 1;
+/// Grupos de cor (as famílias dos vídeos e quantos há em cada uma), do maior
+/// para o menor.
+pub fn group_counts<'a>(families: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
+    let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+    for family in families {
+        *count.entry(family).or_default() += 1;
     }
-    let mut groups: Vec<_> = groups.into_iter().collect();
-    groups.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut groups: Vec<_> = count.into_iter().map(|(f, n)| (f.to_string(), n)).collect();
+    groups.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     groups
 }
 
@@ -625,7 +615,7 @@ pub fn run_analysis(video_dir: &Path, videos: &[String]) -> i32 {
         }
     };
     println!("\n📊 Grupos de cor:");
-    for (family, count) in group_counts(&analysis) {
+    for (family, count) in group_counts(analysis.videos.values().map(|v| v.familia.as_str())) {
         println!("  {:<10} {}", family, count);
     }
     println!("\n📝 Gravado em {:?}", video_dir.join(ANALYSIS_FILE));

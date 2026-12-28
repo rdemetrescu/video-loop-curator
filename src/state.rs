@@ -1,7 +1,7 @@
 //! Estado e regras de negócio do curador, sem nenhuma dependência de interface.
 //! A camada de UI (egui) só lê este estado e envia [`Action`]s.
 
-use crate::colors::{Analysis, VideoColors};
+use crate::colors::{self, Analysis, VideoColors};
 use crate::curation::{self, Curation, Mark, Status};
 use crate::filters::cycle;
 use crate::style::{self, LyricsStyle};
@@ -264,7 +264,7 @@ impl AppState {
 
     /// Cópia para desenhar com outro vídeo como o atual: na troca de vídeo,
     /// a tela continua mostrando o anterior até o novo abrir (veja
-    /// `CuratorApp::held_index`).
+    /// `Core::held_index`).
     pub fn showing(&self, idx: usize) -> AppState {
         let mut copy = self.clone();
         copy.idx = idx;
@@ -327,15 +327,25 @@ impl AppState {
         }
     }
 
-    /// Mantém o tamanho da grade e os filtros de avaliação, tipo e emenda (ex.: ao
-    /// trocar de pasta ou recarregar depois de apagar os excluídos).
-    pub fn with_grid_of(mut self, other: &AppState) -> Self {
-        self.grid = other.grid;
-        self.rating_filter = other.rating_filter;
-        self.kind_filter = other.kind_filter;
-        self.loop_filter = other.loop_filter;
+    /// Abre outra pasta (ou a mesma de novo, depois de gravar ou apagar
+    /// vídeos). Só muda o que é da pasta: a letra, o modo de exibição, a
+    /// grade e os filtros continuam, menos o de cor, que depende da análise
+    /// de cada pasta.
+    pub fn change_folder(
+        &mut self,
+        video_dir: PathBuf,
+        curation: Curation,
+        analysis: Option<Analysis>,
+    ) {
+        self.videos = curation::list_video_names(&video_dir);
+        self.video_dir = video_dir;
+        self.curation = curation;
+        self.analysis = analysis;
+        self.color_filter = None;
+        self.idx = 0;
+        self.error = None;
+        self.from_gallery = false;
         self.after_filter_change();
-        self
     }
 
     /// Índices dos vídeos que passam pelo filtro, em ordem.
@@ -530,6 +540,28 @@ impl AppState {
             || self.loop_filter != LoopFilter::All
     }
 
+    /// Os filtros ligados, para mostrar: (rótulo, valor). Só a cor e a busca
+    /// têm rótulo; os outros valores se explicam sozinhos.
+    pub fn active_filters(&self) -> Vec<(Option<&'static str>, String)> {
+        let mut active = Vec::new();
+        if self.rating_filter != RatingFilter::All {
+            active.push((None, self.rating_filter.label().to_string()));
+        }
+        if self.kind_filter != KindFilter::All {
+            active.push((None, self.kind_filter.label().to_string()));
+        }
+        if self.loop_filter != LoopFilter::All {
+            active.push((None, self.loop_filter.label().to_string()));
+        }
+        if let Some(group) = &self.color_filter {
+            active.push((Some("Cor:"), group.clone()));
+        }
+        if let Some(name) = &self.name_filter {
+            active.push((Some("Nome:"), name.clone()));
+        }
+        active
+    }
+
     /// Quantos vídeos passariam com este filtro de avaliação (e os outros
     /// como estão).
     pub fn count_with_rating(&self, f: RatingFilter) -> usize {
@@ -592,16 +624,7 @@ impl AppState {
 
     /// Grupos de cor dos vídeos da pasta, do maior para o menor.
     pub fn color_groups(&self) -> Vec<(String, usize)> {
-        let mut count: std::collections::BTreeMap<&str, usize> = Default::default();
-        for i in 0..self.videos.len() {
-            if let Some(f) = self.family_of(i) {
-                *count.entry(f).or_default() += 1;
-            }
-        }
-        let mut groups: Vec<(String, usize)> =
-            count.into_iter().map(|(f, n)| (f.to_string(), n)).collect();
-        groups.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        groups
+        colors::group_counts((0..self.videos.len()).filter_map(|i| self.family_of(i)))
     }
 
     /// Opções de cor da janela de filtros: todas (None) e depois os grupos, do maior
@@ -1073,6 +1096,27 @@ mod tests {
         s.set_analysis(again);
         assert_eq!(s.current_name(), Some("c.webm"));
         fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    fn trocar_de_pasta_mantem_a_exibicao_e_a_busca() {
+        let (one, two) = (temp_dir("troca-1"), temp_dir("troca-2"));
+        let mut s = AppState::new(one.clone(), Curation::default());
+        s.apply(Action::ToggleFill);
+        s.apply(Action::ToggleLyrics);
+        s.apply(Action::GridZoom(1));
+        s.set_name_filter(Some("b".into()));
+        s.set_color_filter(Some("Azul".into()));
+        let grid = s.grid();
+        s.change_folder(two.clone(), Curation::default(), None);
+        assert_eq!(s.video_dir(), two);
+        assert!(!s.fill && s.lyrics_hidden);
+        assert_eq!(s.grid(), grid);
+        assert_eq!(s.name_filter(), Some("b"));
+        assert_eq!(s.color_filter(), None);
+        assert_eq!(s.current_name(), Some("b.mov"));
+        let _ = fs::remove_dir_all(one);
+        let _ = fs::remove_dir_all(two);
     }
 
     #[test]

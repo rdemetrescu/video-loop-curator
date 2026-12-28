@@ -22,7 +22,7 @@ pub fn remembered() -> Option<PathBuf> {
     if forgetting() {
         return None;
     }
-    let path = crate::style::config_dir()?.join(LAST_FOLDER_FILE);
+    let path = crate::config::config_dir()?.join(LAST_FOLDER_FILE);
     let text = std::fs::read_to_string(path).ok()?;
     let dir = PathBuf::from(text.trim());
     dir.is_dir().then_some(dir)
@@ -33,7 +33,7 @@ pub fn remember(dir: &Path) {
     if forgetting() {
         return;
     }
-    let Some(config) = crate::style::config_dir() else {
+    let Some(config) = crate::config::config_dir() else {
         return;
     };
     let result = std::fs::create_dir_all(&config).and_then(|_| {

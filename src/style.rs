@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-const CONFIG_FILE: &str = "estilo.json";
+const STYLE_FILE: &str = "estilo.json";
 
 /// Texto de exemplo exibido sobre o vídeo.
 pub const SAMPLE_LYRICS: &str = "Santo, Santo, Santo
@@ -204,80 +204,13 @@ pub fn split_slides(text: &str) -> Vec<String> {
     slides
 }
 
-/// Nome da pasta de configuração.
-const CONFIG_NAME: &str = "video-loop-curator";
-/// Nome da pasta até a 0.3.1, quando o app se chamava video-curator.
-const OLD_CONFIG_NAME: &str = "video-curator";
-
-/// Onde ficam as pastas de configuração: `~/.config` (ou
-/// `$XDG_CONFIG_HOME`); no Windows, `%APPDATA%`.
-fn config_base() -> Option<PathBuf> {
-    if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-    }
-}
-
-/// `~/.config/video-loop-curator` (ou `$XDG_CONFIG_HOME`); no Windows,
-/// `%APPDATA%\video-loop-curator`.
-pub fn config_dir() -> Option<PathBuf> {
-    config_base().map(|b| b.join(CONFIG_NAME))
-}
-
-/// Renomeia a pasta de configuração do nome antigo (video-curator) para o
-/// novo, se só a antiga existir: o estilo, as fontes preferidas e as
-/// configurações continuam. Chamado ao abrir, antes de ler qualquer coisa.
-pub fn migrate_config_dir() -> Result<(), String> {
-    match config_base() {
-        Some(base) => migrate_config_in(&base),
-        None => Ok(()),
-    }
-}
-
-fn migrate_config_in(base: &std::path::Path) -> Result<(), String> {
-    let new = base.join(CONFIG_NAME);
-    let old = base.join(OLD_CONFIG_NAME);
-    if new.exists() || !old.is_dir() {
-        return Ok(());
-    }
-    std::fs::rename(&old, &new).map_err(|e| {
-        format!(
-            "Não deu para renomear {} para {}: {}",
-            old.display(),
-            new.display(),
-            e
-        )
-    })
-}
-
 /// Carrega o estilo gravado; sem arquivo (ou inválido), o padrão.
 pub fn load() -> LyricsStyle {
-    let Some(path) = config_dir().map(|d| d.join(CONFIG_FILE)) else {
-        return LyricsStyle::default();
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<LyricsStyle>(&text)
-            .map(LyricsStyle::normalized)
-            .unwrap_or_else(|e| {
-                eprintln!("⚠️  {} inválido, usando o padrão: {}", path.display(), e);
-                LyricsStyle::default()
-            }),
-        Err(_) => LyricsStyle::default(),
-    }
+    crate::config::load::<LyricsStyle>(STYLE_FILE).normalized()
 }
 
 pub fn save(style: &LyricsStyle) -> Result<(), String> {
-    let dir = config_dir().ok_or("pasta de configuração desconhecida")?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(style).map_err(|e| e.to_string())?;
-    let path = dir.join(CONFIG_FILE);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::config::save(STYLE_FILE, style)
 }
 
 #[cfg(test)]
@@ -391,28 +324,5 @@ mod tests {
         assert_eq!(s.text, SAMPLE_LYRICS);
         assert_eq!(s.slide_interval_secs, 5.0);
         assert_eq!(s.size_percent(), 100);
-    }
-
-    #[test]
-    fn pasta_antiga_vira_a_nova() {
-        let base = std::env::temp_dir().join(format!("vc-migra-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let old = base.join(OLD_CONFIG_NAME);
-        let new = base.join(CONFIG_NAME);
-        // Sem pasta nenhuma: nada a fazer
-        std::fs::create_dir_all(&base).unwrap();
-        migrate_config_in(&base).unwrap();
-        assert!(!new.exists());
-        // Só a antiga: vira a nova, com os arquivos dentro
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("estilo.json"), "{}").unwrap();
-        migrate_config_in(&base).unwrap();
-        assert!(!old.exists());
-        assert!(new.join("estilo.json").exists());
-        // As duas: a nova fica como está e a antiga não é tocada
-        std::fs::create_dir_all(&old).unwrap();
-        migrate_config_in(&base).unwrap();
-        assert!(old.exists() && new.join("estilo.json").exists());
-        std::fs::remove_dir_all(&base).unwrap();
     }
 }

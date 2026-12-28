@@ -3,6 +3,17 @@
 O que entrou em cada versão do Curador de Vídeos em Loop. Os pacotes ficam na
 página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases).
 
+## Próxima versão
+
+### Correções
+
+- Apagar os excluídos (Shift+X) não trava mais a tela enquanto os vídeos vão
+  para a lixeira, e marcar um vídeo nesse meio-tempo não perde a marcação.
+- O tamanho original (s) e a busca pelo nome (/) continuam ligados ao trocar
+  de pasta e depois de Shift+C, Shift+S e Shift+X (antes, voltavam ao padrão).
+- Na projeção, no modo só vídeo, o mouse aparece na pergunta "Analisar os
+  vídeos?" e na tela de boas-vindas (antes, ficava escondido).
+
 ## 0.5.1 (27/12/2026)
 
 ### Novidades

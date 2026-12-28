@@ -2,6 +2,8 @@
 //! a lista de vídeos da pasta e o apagar dos excluídos (pela interface, para a
 //! lixeira; pelo `--purge`, de vez). Não depende de nada de interface gráfica.
 
+use crate::jobs::Failures;
+use crate::video_info::size_label;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -177,18 +179,9 @@ pub fn load_curation(video_dir: &Path) -> Result<Curation, String> {
     Ok(c)
 }
 
-/// Grava de forma atômica (arquivo temporário + rename).
+/// Grava as marcações na pasta dos vídeos.
 pub fn save_curation(video_dir: &Path, c: &Curation) -> io::Result<()> {
-    let path = video_dir.join(CURATION_FILE);
-    let tmp = video_dir.join(format!(".{}.tmp", CURATION_FILE));
-    let json = serde_json::to_string_pretty(c).expect("serialização");
-    fs::write(&tmp, json + "\n")?;
-    fs::rename(&tmp, &path)
-}
-
-/// Tamanho como a barra mostra ("4,2 MB", "123 MB"), com vírgula decimal.
-pub fn human_size(bytes: u64) -> String {
-    crate::view::size_label(bytes)
+    crate::config::write_json(video_dir, CURATION_FILE, c)
 }
 
 /// O que o purge faria: vídeos marcados para excluir que existem no disco
@@ -231,36 +224,46 @@ pub fn plan_purge(video_dir: &Path, c: &Curation) -> PurgePlan {
     PurgePlan { to_delete, orphans }
 }
 
-/// Executa o plano: `remove` apaga cada vídeo (de vez ou para a lixeira),
-/// apaga as prévias da galeria que ficaram sem vídeo, tira do JSON as
-/// entradas dos apagados e as órfãs, e grava. Devolve as falhas (vídeo,
-/// erro); `Err` se não conseguiu gravar o JSON.
-pub fn execute_purge(
+/// Apaga os vídeos do plano com `remove` (de vez ou para a lixeira) e as
+/// prévias da galeria que ficaram sem vídeo. Devolve as falhas (vídeo, erro).
+/// Não mexe nas marcações: isso é com [`forget_purged`].
+pub fn delete_videos(
     video_dir: &Path,
-    c: &mut Curation,
     plan: &PurgePlan,
     remove: impl Fn(&Path) -> Result<(), String>,
-) -> Result<Vec<(String, String)>, String> {
+) -> Failures {
+    let failures = plan
+        .to_delete
+        .iter()
+        .filter_map(|(n, _)| Some((n.clone(), remove(&video_dir.join(n)).err()?)))
+        .collect();
+    crate::gallery::remove_orphan_previews(video_dir);
+    failures
+}
+
+/// Depois de [`delete_videos`]: tira do JSON as entradas dos apagados e as
+/// órfãs, e grava. Lê o arquivo de novo, para valerem também as marcações
+/// feitas enquanto os vídeos eram apagados.
+pub fn forget_purged(
+    video_dir: &Path,
+    plan: &PurgePlan,
+    failures: &Failures,
+) -> Result<(), String> {
+    let mut c = load_curation(video_dir)?;
     for n in &plan.orphans {
         c.videos.remove(n);
     }
-    let mut failures = Vec::new();
     for (n, _) in &plan.to_delete {
-        match remove(&video_dir.join(n)) {
-            Ok(()) => {
-                c.videos.remove(n);
-            }
-            Err(e) => failures.push((n.clone(), e)),
+        if !failures.iter().any(|(f, _)| f == n) {
+            c.videos.remove(n);
         }
     }
-    crate::gallery::remove_orphan_previews(video_dir);
-    save_curation(video_dir, c).map_err(|e| format!("Falha ao salvar {}: {}", CURATION_FILE, e))?;
-    Ok(failures)
+    save_curation(video_dir, &c).map_err(|e| format!("Falha ao salvar {}: {}", CURATION_FILE, e))
 }
 
 /// `--purge` no terminal: mostra o plano, confirma e apaga de vez (sem
 /// lixeira). Devolve o código de saída do processo.
-pub fn run_purge(video_dir: &Path, mut c: Curation, yes: bool) -> i32 {
+pub fn run_purge(video_dir: &Path, c: Curation, yes: bool) -> i32 {
     let plan = plan_purge(video_dir, &c);
     if plan.is_empty() {
         println!("✅ Nada a fazer: nenhum vídeo marcado para excluir e nenhuma entrada órfã.");
@@ -281,10 +284,10 @@ pub fn run_purge(video_dir: &Path, mut c: Curation, yes: bool) -> i32 {
         println!(
             "🗑️  {} vídeo(s) marcados para excluir ({}) serão APAGADOS do disco:",
             plan.to_delete.len(),
-            human_size(plan.total_bytes())
+            size_label(plan.total_bytes())
         );
         for (n, s) in &plan.to_delete {
-            println!("   - {}  ({})", n, human_size(*s));
+            println!("   - {}  ({})", n, size_label(*s));
         }
     }
 
@@ -302,15 +305,13 @@ pub fn run_purge(video_dir: &Path, mut c: Curation, yes: bool) -> i32 {
         }
     }
 
-    let failures = match execute_purge(video_dir, &mut c, &plan, |p| {
+    let failures = delete_videos(video_dir, &plan, |p| {
         fs::remove_file(p).map_err(|e| e.to_string())
-    }) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("⚠️  {}", e);
-            return 1;
-        }
-    };
+    });
+    if let Err(e) = forget_purged(video_dir, &plan, &failures) {
+        eprintln!("⚠️  {}", e);
+        return 1;
+    }
     for (n, e) in &failures {
         eprintln!("⚠️  Falha ao apagar {}: {}", n, e);
     }
@@ -368,14 +369,25 @@ mod tests {
         assert_eq!(plan.total_bytes(), 6);
 
         // "trava.mp4" falha ao apagar: continua no disco e marcado
-        let failures = execute_purge(&dir, &mut c, &plan, |p| {
+        save_curation(&dir, &c).unwrap();
+        let failures = delete_videos(&dir, &plan, |p| {
             if p.ends_with("trava.mp4") {
                 Err("em uso".into())
             } else {
                 fs::remove_file(p).map_err(|e| e.to_string())
             }
-        })
+        });
+        // Marcação feita enquanto a lixeira rodava: não se perde
+        c.set_mark(
+            "fica.mp4",
+            Mark {
+                status: Some(Status::Selecionado),
+                tags: vec![TAG_DEVAGAR.to_string()],
+            },
+        )
         .unwrap();
+        save_curation(&dir, &c).unwrap();
+        forget_purged(&dir, &plan, &failures).unwrap();
         assert_eq!(failures, [("trava.mp4".to_string(), "em uso".to_string())]);
         assert!(!dir.join("sai.mp4").exists());
         assert!(dir.join("trava.mp4").exists());
@@ -385,6 +397,7 @@ mod tests {
         let saved = load_curation(&dir).unwrap();
         assert_eq!(saved.mark("trava.mp4").status, Some(Status::Excluir));
         assert_eq!(saved.mark("fica.mp4").status, Some(Status::Selecionado));
+        assert!(saved.mark("fica.mp4").has_tag(TAG_DEVAGAR));
         assert!(!saved.videos.contains_key("sai.mp4"));
         assert!(!saved.videos.contains_key("sumiu.mp4"));
         fs::remove_dir_all(dir).ok();

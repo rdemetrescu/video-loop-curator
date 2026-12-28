@@ -306,7 +306,7 @@ fn badge_galley(painter: &egui::Painter, text: &str) -> std::sync::Arc<egui::Gal
 }
 
 /// Selo colorido embaixo da miniatura, começando em `left`: a taxa de bits
-/// dos vídeos pesados (ver [`heavy_limit_mbps`]), o "com som" ou o "corte no
+/// dos vídeos pesados (ver [`crate::video_info::heavy_limit_mbps`]), o "com som" ou o "corte no
 /// loop". Devolve onde ele termina, para o próximo ficar ao lado.
 fn draw_badge(painter: &egui::Painter, cell: Rect, left: f32, text: &str, fill: Color32) -> f32 {
     let galley = badge_galley(painter, text);

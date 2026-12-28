@@ -8,7 +8,7 @@
 //! quadros prontos (RGBA) para uma textura.
 
 use crate::ffmpeg::tool;
-use crate::jobs::{for_each_parallel, Job};
+use crate::jobs::{for_each_parallel, half_cores, Failures, Job};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -123,11 +123,9 @@ fn make_preview(dir: &Path, name: &str) -> Result<(), String> {
         .output();
     let ok = match result {
         Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr)
-            .lines()
-            .last()
-            .unwrap_or("o ffmpeg falhou")
-            .to_string()),
+        Ok(o) => Err(crate::ffmpeg::error_line(&String::from_utf8_lossy(
+            &o.stderr,
+        ))),
         Err(e) => Err(format!("não consegui rodar o ffmpeg: {}", e)),
     };
     match ok {
@@ -198,7 +196,7 @@ struct JobState {
     todo: usize,
     /// Prévias prontas ainda não recolhidas por `take_ready`.
     ready: Vec<String>,
-    failed: Vec<(String, String)>,
+    failed: Failures,
     finished: bool,
 }
 
@@ -230,12 +228,9 @@ impl PreviewJob {
                 return;
             }
             // Cada ffmpeg usa 2 threads
-            let workers = std::thread::available_parallelism()
-                .map(|n| n.get() / 2)
-                .unwrap_or(2);
             for_each_parallel(
                 &todo,
-                workers,
+                half_cores(),
                 || worker.cancelled(),
                 |name| {
                     let result = make_preview(&thread_dir, name);
@@ -267,7 +262,7 @@ impl PreviewJob {
     }
 
     /// Terminou: devolve as falhas (nome, erro).
-    pub fn finished(&self) -> Option<Vec<(String, String)>> {
+    pub fn finished(&self) -> Option<Failures> {
         self.job.with(|st| st.finished.then(|| st.failed.clone()))
     }
 }

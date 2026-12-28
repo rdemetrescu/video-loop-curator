@@ -11,8 +11,8 @@
 //! O original não é tocado: dá para comparar os dois na projeção e apagar o
 //! que não servir.
 
-use crate::ffmpeg::{duration, tool};
-use crate::jobs::Job;
+use crate::ffmpeg::{probe, tool};
+use crate::jobs::{half_cores, Job};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -188,11 +188,7 @@ fn run(
     if !crate::ffmpeg::available() {
         return Err(format!("Sem ffmpeg. {}", crate::ffmpeg::missing_hint()));
     }
-    let total = duration(source);
-    // Metade dos núcleos: o vídeo continua tocando liso enquanto comprime
-    let threads = std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).max(1))
-        .unwrap_or(2);
+    let total = probe(source).duration;
     let mut cmd = tool("ffmpeg");
     cmd.args(["-nostdin", "-v", "error", "-y", "-i"])
         .arg(source);
@@ -203,7 +199,7 @@ fn run(
                 .args(["-an", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
                 .args(["-c:v", "libx264", "-preset", "medium", "-crf", "20"])
                 .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
-                .args(["-threads", &threads.to_string()]);
+                .args(["-threads", &half_cores().to_string()]);
         }
         Kind::Mute => {
             // Só a imagem (a primeira trilha de vídeo), copiada como está
@@ -254,11 +250,7 @@ fn run(
     if status.success() {
         Ok(())
     } else {
-        Err(errors
-            .lines()
-            .last()
-            .unwrap_or("o ffmpeg falhou")
-            .to_string())
+        Err(crate::ffmpeg::error_line(&errors))
     }
 }
 
@@ -318,7 +310,7 @@ mod tests {
         let out = dir.join("teste_compressed.mp4");
         assert!(out.is_file());
         assert!(!dir.join("teste_compressed.mp4.tmp").exists());
-        assert!(duration(&out).is_some_and(|d| (d - 2.0).abs() < 0.2));
+        assert!(probe(&out).duration.is_some_and(|d| (d - 2.0).abs() < 0.2));
         drop(job);
         // Descartar depois de pronto não apaga nada
         assert!(out.is_file());

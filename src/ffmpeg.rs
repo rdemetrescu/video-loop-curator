@@ -1,5 +1,5 @@
-//! O ffmpeg e o ffprobe, usados pela análise de cores e pelas prévias da
-//! galeria: onde encontrá-los e o que dizer quando faltam.
+//! O ffmpeg e o ffprobe, usados pela análise, pelas prévias da galeria e pelas
+//! cópias (Shift+C, Shift+S): onde encontrá-los e o que dizer quando faltam.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -24,22 +24,6 @@ pub fn tool(name: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
-}
-
-/// Duração do vídeo em segundos, pelo ffprobe.
-pub fn duration(path: &std::path::Path) -> Option<f64> {
-    let out = tool("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration"])
-        .args(["-of", "default=nw=1:nk=1"])
-        .arg(path)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .ok()
-        .filter(|d: &f64| *d > 0.0)
 }
 
 /// Resolução, fps, duração e se tem som, pelo ffprobe.
@@ -141,6 +125,12 @@ fn parse_max_volume(text: &str) -> Option<f64> {
     text.lines()
         .find_map(|l| l.split("max_volume:").nth(1))
         .and_then(|v| v.trim().trim_end_matches("dB").trim().parse().ok())
+}
+
+/// O motivo de uma falha: a última linha que o ffmpeg escreveu.
+pub fn error_line(stderr: &str) -> String {
+    let last = stderr.lines().last();
+    last.unwrap_or("o ffmpeg falhou").to_string()
 }
 
 /// O ffmpeg e o ffprobe podem ser executados.

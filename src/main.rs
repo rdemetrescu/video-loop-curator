@@ -6,6 +6,7 @@ mod app;
 mod aspect;
 mod colors;
 mod compress;
+mod config;
 mod curation;
 mod diag;
 mod ffmpeg;
@@ -22,6 +23,7 @@ mod seam;
 mod settings;
 mod state;
 mod style;
+mod video_info;
 mod view;
 mod watch;
 
@@ -79,7 +81,7 @@ fn main() {
         attach_console();
     }
     // Antes de ler qualquer configuração (até a 0.3.1 a pasta era video-curator)
-    let migrated = style::migrate_config_dir();
+    let migrated = config::migrate_config_dir();
     diag::start();
     if let Err(e) = migrated {
         eprintln!("⚠️  {}", e);
