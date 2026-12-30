@@ -148,12 +148,8 @@ fn main() {
     };
 
     diag::step(&format!("pasta: {}", video_dir.display()));
-    let curation = match curation::load_curation(&video_dir) {
-        Ok(c) => c,
-        Err(e) => diag::fatal(&e),
-    };
-
     if purge {
+        let curation = curation::load_curation(&video_dir).unwrap_or_else(|e| diag::fatal(&e));
         process::exit(curation::run_purge(&video_dir, curation, yes));
     }
     if analyze {
@@ -161,6 +157,10 @@ fn main() {
         process::exit(analysis::run_analysis(&video_dir, &videos));
     }
 
+    let state = state::AppState::open(std::sync::Arc::new(store::Disk), video_dir.clone())
+        .unwrap_or_else(|e| diag::fatal(&e))
+        .with_style(style::load());
+    diag::step("marcações e análise lidas");
     folder::remember(&video_dir);
     println!("📂 Lendo vídeos de: {}", video_dir.display());
     println!(
@@ -168,12 +168,6 @@ fn main() {
         video_dir.join(curation::CURATION_FILE).display()
     );
 
-    diag::step("marcações lidas");
-    let analysis = analysis::Analysis::load(&video_dir);
-    diag::step("análise lida");
-    let state = state::AppState::new(std::sync::Arc::new(store::Disk), video_dir, curation)
-        .with_style(style::load())
-        .with_analysis(analysis);
     run_app(state);
 }
 

@@ -221,7 +221,6 @@ impl Current {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curation::Curation;
     use crate::state::Action;
     use crate::store::Memory;
     use std::path::PathBuf;
@@ -267,7 +266,7 @@ mod tests {
 
     fn state() -> AppState {
         let store = Arc::new(Memory::default().folder("pasta", &["a.mp4", "b.mp4"]));
-        AppState::new(store, "pasta".into(), Curation::default())
+        AppState::open(store, "pasta".into()).unwrap()
     }
 
     #[test]

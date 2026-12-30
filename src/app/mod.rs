@@ -714,7 +714,6 @@ impl Core {
     ) {
         self.state.set_videos(names);
         self.forget_folder_reads();
-        self.analysis_check = true;
         let mut parts = Vec::new();
         if added > 0 {
             parts.push(format!("{added} vídeo(s) novo(s)"));
@@ -839,7 +838,7 @@ impl Core {
         let saved = self.state.copy_mark(source, output);
         // A cópia pode estar escondida pelo filtro de cor (ainda sem
         // análise): aí fica no original
-        self.reload_folder(ctx, dir.to_path_buf(), &[output, source]);
+        self.reload_folder(ctx, &[output, source]);
         match saved {
             Ok(()) => self.toast(ctx, msg),
             Err(e) => self.toast(ctx, format!("{msg}; marcações não copiadas: {e}")),
@@ -872,16 +871,8 @@ impl Core {
             failures,
         } = purged;
         // Aqui, e não na thread: as marcações feitas enquanto ela rodava
-        // também valem. Na pasta aberta, pelo estado; numa que foi trocada
-        // no meio, direto no arquivo dela
-        let gone = plan.gone(&failures);
-        let forgotten = if here {
-            self.state
-                .forget_marks(&gone)
-                .map_err(|e| format!("Falha ao salvar {}: {e}", crate::curation::CURATION_FILE))
-        } else {
-            crate::curation::forget_marks(&dir, &gone)
-        };
+        // também valem
+        let forgotten = self.state.forget_marks(&dir, &plan.gone(&failures));
         let msg = match (forgotten, failures.first()) {
             (Err(e), _) => e,
             (Ok(()), None) => format!("{} vídeo(s) foram para a lixeira", plan.to_delete.len()),
@@ -898,33 +889,33 @@ impl Core {
         // Pasta trocada no meio: ela é recarregada quando for aberta de novo
         if here {
             let current: Vec<&str> = current.iter().map(String::as_str).collect();
-            self.reload_folder(ctx, dir, &current);
+            self.reload_folder(ctx, &current);
         }
         self.toast(ctx, msg);
     }
 
-    /// Abre de novo a pasta `dir` (depois de gravar ou apagar vídeos), com os
-    /// mesmos filtros (o de cor, se ele ainda existir), e no primeiro de
-    /// `prefer` que estiver na lista e passar pelos filtros.
-    fn reload_folder(&mut self, ctx: &egui::Context, dir: PathBuf, prefer: &[&str]) {
-        let filters = self.state.filters().clone();
-        self.open_folder(ctx, dir);
-        self.state.restore_filters(filters);
-        for name in prefer {
-            self.state.select_name(name);
-            if self.state.current_name() == Some(*name) {
-                break;
-            }
+    /// Lê de novo a pasta aberta (depois de gravar ou apagar vídeos), com os
+    /// mesmos filtros, no primeiro de `prefer` que passar por eles (ver
+    /// [`AppState::reopen`]).
+    fn reload_folder(&mut self, ctx: &egui::Context, prefer: &[&str]) {
+        if let Err(e) = self.state.reopen(prefer) {
+            self.toast(ctx, e);
+            return;
         }
+        self.forget_folder_reads();
+        self.current.reload();
+        self.analysis_prompt = false;
     }
 
-    /// Esquece o que foi lido da pasta para a galeria e para a janela de
-    /// apagar (a pasta mudou ou foi trocada).
+    /// A pasta foi lida de novo (outra, a mesma depois de gravar ou apagar,
+    /// ou mudada por fora): esquece o que foi lido dela para a galeria e para
+    /// a janela de apagar, e vê se há o que analisar.
     fn forget_folder_reads(&mut self) {
         self.gallery.cells = None;
         self.gallery.job = None;
         self.gallery.probes = None;
         self.panels.purge_plan = None;
+        self.analysis_check = true;
     }
 
     /// Desenha as janelas abertas e devolve as ações clicadas nelas.
@@ -1096,22 +1087,15 @@ impl Core {
         }
     }
 
-    /// Troca a pasta dos vídeos, mantendo o resto (ver
-    /// [`AppState::change_folder`]).
+    /// Troca a pasta dos vídeos (ver [`AppState::open_folder`]).
     fn open_folder(&mut self, ctx: &egui::Context, dir: PathBuf) {
-        let curation = match crate::curation::load_curation(&dir) {
-            Ok(c) => c,
-            Err(e) => {
-                self.toast(ctx, e);
-                return;
-            }
-        };
-        let analysis = crate::analysis::Analysis::load(&dir);
+        if let Err(e) = self.state.open_folder(dir.clone()) {
+            self.toast(ctx, e);
+            return;
+        }
         self.forget_folder_reads();
-        self.state.change_folder(dir.clone(), curation, analysis);
         self.current.reload();
         self.work.restart_watch();
-        self.analysis_check = true;
         self.analysis_prompt = false;
         crate::folder::remember(&dir);
         let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();

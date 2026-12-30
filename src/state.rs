@@ -1,13 +1,14 @@
 //! Estado e regras de negócio do curador, sem nenhuma dependência de interface.
 //! A camada de UI (egui) só lê este estado e envia [`Action`]s. O disco (a
-//! lista de vídeos, as marcações e o estilo) fica atrás de um [`Store`].
+//! lista de vídeos, as marcações, a análise e o estilo) fica atrás de um
+//! [`Store`].
 
 use crate::analysis::{self, Analysis, LoopCut, VideoAnalysis};
 use crate::curation::{Curation, Mark, Status};
 use crate::filters::{cycle, FilterSet, Video};
 use crate::store::Store;
 use crate::style::LyricsStyle;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use crate::curation::{TAG_CONTADOR, TAG_DEVAGAR, TAG_ESCURECER, TAG_LETRA_PRETA};
@@ -224,7 +225,31 @@ impl AppState {
     /// Sem pasta aberta (a primeira vez, antes de escolher uma): nada é
     /// lido nem gravado em disco até abrir uma pasta (Ctrl+O).
     pub fn without_folder(store: Arc<dyn Store>) -> Self {
-        Self::with_videos(store, PathBuf::new(), Curation::default(), Vec::new())
+        AppState {
+            store,
+            video_dir: PathBuf::new(),
+            curation: Curation::default(),
+            videos: Vec::new(),
+            idx: 0,
+            display_mode: DisplayMode::Full,
+            fill: true,
+            error: None,
+            style: LyricsStyle::default(),
+            analysis: None,
+            filters: FilterSet::default(),
+            gallery: false,
+            from_gallery: false,
+            grid: DEFAULT_GRID,
+            lyrics_hidden: false,
+            no_current: false,
+        }
+    }
+
+    /// Com a pasta `dir` aberta (ver [`AppState::open_folder`]).
+    pub fn open(store: Arc<dyn Store>, dir: PathBuf) -> Result<Self, String> {
+        let mut state = Self::without_folder(store);
+        state.open_folder(dir)?;
+        Ok(state)
     }
 
     /// Cópia para desenhar com outro vídeo como o atual: na troca de vídeo,
@@ -280,42 +305,6 @@ impl AppState {
         }
     }
 
-    pub fn new(store: Arc<dyn Store>, video_dir: PathBuf, curation: Curation) -> Self {
-        let videos = store.list_videos(&video_dir);
-        Self::with_videos(store, video_dir, curation, videos)
-    }
-
-    fn with_videos(
-        store: Arc<dyn Store>,
-        video_dir: PathBuf,
-        curation: Curation,
-        videos: Vec<String>,
-    ) -> Self {
-        AppState {
-            store,
-            video_dir,
-            curation,
-            videos,
-            idx: 0,
-            display_mode: DisplayMode::Full,
-            fill: true,
-            error: None,
-            style: LyricsStyle::default(),
-            analysis: None,
-            filters: FilterSet::default(),
-            gallery: false,
-            from_gallery: false,
-            grid: DEFAULT_GRID,
-            lyrics_hidden: false,
-            no_current: false,
-        }
-    }
-
-    pub fn with_analysis(mut self, analysis: Option<Analysis>) -> Self {
-        self.analysis = analysis;
-        self
-    }
-
     pub fn video_names(&self) -> &[String] {
         &self.videos
     }
@@ -332,25 +321,38 @@ impl AppState {
         }
     }
 
-    /// Abre outra pasta (ou a mesma de novo, depois de gravar ou apagar
-    /// vídeos). Só muda o que é da pasta: a letra, o modo de exibição, a
-    /// grade e os filtros continuam, menos o de cor, que depende da análise
-    /// de cada pasta.
-    pub fn change_folder(
-        &mut self,
-        video_dir: PathBuf,
-        curation: Curation,
-        analysis: Option<Analysis>,
-    ) {
-        self.videos = self.store.list_videos(&video_dir);
-        self.video_dir = video_dir;
+    /// Abre outra pasta: os vídeos, as marcações e a análise dela, pelo
+    /// [`Store`]. A letra, o modo de exibição e a grade continuam; os
+    /// filtros e a busca são desligados. Se as marcações não dão para ler,
+    /// nada muda.
+    pub fn open_folder(&mut self, dir: PathBuf) -> Result<(), String> {
+        let curation = self.store.load_curation(&dir)?;
+        self.analysis = self.store.load_analysis(&dir);
+        self.videos = self.store.list_videos(&dir);
+        self.video_dir = dir;
         self.curation = curation;
-        self.analysis = analysis;
         self.filters = FilterSet::default();
         self.idx = 0;
         self.error = None;
         self.from_gallery = false;
         self.after_filter_change();
+        Ok(())
+    }
+
+    /// Lê de novo a pasta aberta (depois de gravar ou apagar vídeos), com os
+    /// mesmos filtros (o de cor, se o grupo ainda existe), e vai para o
+    /// primeiro de `prefer` que estiver na lista e passar pelos filtros.
+    pub fn reopen(&mut self, prefer: &[&str]) -> Result<(), String> {
+        let filters = self.filters.clone();
+        self.open_folder(self.video_dir.clone())?;
+        self.restore_filters(filters);
+        for name in prefer {
+            self.select_name(name);
+            if self.current_name() == Some(*name) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Índices dos vídeos que passam pelo filtro, em ordem.
@@ -514,9 +516,9 @@ impl AppState {
         self.after_filter_change();
     }
 
-    /// Volta a estes filtros (a pasta foi recarregada): o de cor só se o
+    /// Volta a estes filtros (a pasta foi lida de novo): o de cor só se o
     /// grupo dele ainda existe.
-    pub fn restore_filters(&mut self, mut filters: FilterSet) {
+    fn restore_filters(&mut self, mut filters: FilterSet) {
         filters.drop_missing_color(&self.color_groups());
         self.change_filters(|f| *f = filters);
     }
@@ -778,18 +780,26 @@ impl AppState {
         Ok(())
     }
 
-    /// Tira das marcações os vídeos que não existem mais (os que foram para
-    /// a lixeira e as entradas órfãs).
-    pub fn forget_marks(&mut self, names: &[String]) -> Result<(), String> {
-        if !self.has_folder() {
-            return Ok(());
-        }
-        let mut updated = self.curation.clone();
+    /// Tira das marcações da pasta `dir` os vídeos que não existem mais (os
+    /// que foram para a lixeira e as entradas órfãs). Na pasta aberta, pelas
+    /// marcações daqui (as feitas enquanto a lixeira rodava também valem);
+    /// numa que foi trocada no meio, pelas gravadas nela.
+    pub fn forget_marks(&mut self, dir: &Path, names: &[String]) -> Result<(), String> {
+        let here = self.has_folder() && dir == self.video_dir;
+        let mut updated = if here {
+            self.curation.clone()
+        } else {
+            self.store.load_curation(dir)?
+        };
         for n in names {
             updated.videos.remove(n);
         }
-        self.store.save_curation(&self.video_dir, &updated)?;
-        self.curation = updated;
+        self.store
+            .save_curation(dir, &updated)
+            .map_err(|e| format!("Falha ao salvar {}: {e}", crate::curation::CURATION_FILE))?;
+        if here {
+            self.curation = updated;
+        }
         Ok(())
     }
 
@@ -916,12 +926,20 @@ mod tests {
     /// Uma pasta com `videos`, sem disco: o que for gravado fica no store.
     fn with(videos: &[&str]) -> (AppState, Arc<Memory>) {
         let store = Arc::new(Memory::default().folder("pasta", videos));
-        let s = AppState::new(store.clone(), "pasta".into(), Curation::default());
+        let s = AppState::open(store.clone(), "pasta".into()).unwrap();
         (s, store)
     }
 
     fn abc() -> AppState {
         with(ABC).0
+    }
+
+    /// Os vídeos a, b e c, já analisados.
+    fn analyzed(analysis: crate::analysis::Analysis) -> AppState {
+        let store = Memory::default()
+            .folder("pasta", ABC)
+            .analysis("pasta", analysis);
+        AppState::open(Arc::new(store), "pasta".into()).unwrap()
     }
 
     #[test]
@@ -957,7 +975,7 @@ mod tests {
         analysis.videos.insert("a.mp4".into(), measured(Some(2.0)));
         analysis.videos.insert("b.mov".into(), measured(Some(15.0)));
         analysis.videos.insert("c.webm".into(), measured(None)); // arquivo antigo
-        let mut s = abc().with_analysis(Some(analysis));
+        let mut s = analyzed(analysis);
         assert_eq!(s.unanalyzed_count(), 1);
         assert_eq!(s.loop_cut("b.mov"), LoopCut::Cut(15.0));
         assert_eq!(s.loop_cut("a.mp4"), LoopCut::Smooth);
@@ -995,7 +1013,7 @@ mod tests {
         analysis.videos.insert("a.mp4".into(), color("Azul"));
         analysis.videos.insert("b.mov".into(), color("Laranja"));
         analysis.videos.insert("c.webm".into(), color("Azul"));
-        let mut s = abc().with_analysis(Some(analysis));
+        let mut s = analyzed(analysis);
         assert_eq!(s.color_groups()[0], ("Azul".to_string(), 2));
 
         s.next();
@@ -1030,14 +1048,14 @@ mod tests {
     #[test]
     fn trocar_de_pasta_mantem_a_exibicao_e_limpa_os_filtros() {
         let store = Arc::new(Memory::default().folder("um", ABC).folder("dois", ABC));
-        let mut s = AppState::new(store, "um".into(), Curation::default());
+        let mut s = AppState::open(store, "um".into()).unwrap();
         s.apply(Action::ToggleFill);
         s.apply(Action::ToggleLyrics);
         s.apply(Action::GridZoom(1));
         s.change_filters(|f| f.set_name(Some("b".into())));
         s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
         let grid = s.grid();
-        s.change_folder("dois".into(), Curation::default(), None);
+        s.open_folder("dois".into()).unwrap();
         assert_eq!(s.video_dir(), PathBuf::from("dois"));
         assert!(!s.fill() && s.lyrics_hidden());
         assert_eq!(s.grid(), grid);
@@ -1047,15 +1065,36 @@ mod tests {
 
     #[test]
     fn recarregar_a_pasta_mantem_os_filtros() {
-        let mut s = abc();
+        let (mut s, _) = with(&["a.mp4", "b.mov", "b-leve.mov", "c.webm"]);
         s.change_filters(|f| f.set_name(Some("b".into())));
-        let mut filters = s.filters().clone();
-        filters.color = Some("Azul".into()); // sem análise: o grupo não existe
-        s.change_folder("pasta".into(), Curation::default(), None);
-        s.restore_filters(filters);
+        s.change_filters(|f| f.color = Some("Azul".into())); // sem análise: o grupo não existe
+        s.reopen(&["sumiu.mp4", "b-leve.mov"]).unwrap();
         assert_eq!(s.filters().name(), Some("b"));
         assert_eq!(s.filters().color, None);
-        assert_eq!(s.current_name(), Some("b.mov"));
+        assert_eq!(s.current_name(), Some("b-leve.mov"));
+    }
+
+    #[test]
+    fn pasta_com_marcacoes_e_lixeira_em_outra_pasta() {
+        let mut marks = Curation::default();
+        marks.videos.insert("b.mov".into(), Mark::default());
+        marks.videos.insert("velho.mp4".into(), Mark::default());
+        let store = Arc::new(
+            Memory::default()
+                .folder("um", ABC)
+                .folder("dois", ABC)
+                .curation("dois", marks),
+        );
+        let mut s = AppState::open(store.clone(), "um".into()).unwrap();
+        s.apply(Action::ToggleStatus(Status::Selecionado)); // a.mp4, no "um"
+                                                            // A lixeira do "dois" terminou com o "um" aberto
+        s.forget_marks(Path::new("dois"), &["velho.mp4".into()])
+            .unwrap();
+        let dois = store.curation_of("dois");
+        assert!(dois.videos.contains_key("b.mov") && !dois.videos.contains_key("velho.mp4"));
+        assert_eq!(s.current_mark().status, Some(Status::Selecionado));
+        s.open_folder("dois".into()).unwrap();
+        assert!(s.video_dir() == Path::new("dois") && s.current_mark().status.is_none());
     }
 
     #[test]
@@ -1235,7 +1274,7 @@ mod tests {
     /// próxima gravação que der certo apaga o erro.
     fn gravacao_que_falha_nao_marca() {
         let store = Arc::new(Memory::default().folder("pasta", ABC).failing());
-        let mut s = AppState::new(store, "pasta".into(), Curation::default());
+        let mut s = AppState::open(store, "pasta".into()).unwrap();
         s.apply(Action::ToggleStatus(Status::Selecionado));
         assert_eq!(s.current_mark().status, None);
         assert!(s.error().unwrap().contains("disco cheio"));
