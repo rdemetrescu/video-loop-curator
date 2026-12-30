@@ -707,14 +707,6 @@ impl AppState {
             })
     }
 
-    pub fn next(&mut self) {
-        self.step(1);
-    }
-
-    pub fn prev(&mut self) {
-        self.step(-1);
-    }
-
     /// F / X: liga a marcação; se já estava nela, limpa. Selecionado e excluir
     /// são mutuamente exclusivos.
     pub fn toggle_status(&mut self, status: Status) {
@@ -830,8 +822,8 @@ impl AppState {
     /// um dono de cada ação nova.
     pub fn apply(&mut self, action: Action) -> bool {
         match action {
-            Action::Next => self.next(),
-            Action::Prev => self.prev(),
+            Action::Next => self.step(1),
+            Action::Prev => self.step(-1),
             Action::ToggleStatus(s) => {
                 self.toggle_status(s);
                 self.snap_to_visible();
@@ -1033,13 +1025,13 @@ mod tests {
         let mut s = analyzed(analysis);
         assert_eq!(s.color_groups()[0], ("Azul".to_string(), 2));
 
-        s.next();
-        s.next(); // c (Azul)
+        s.apply(Action::Next);
+        s.apply(Action::Next); // c (Azul)
         s.change_filters(|f| f.color = Some("Azul".into()));
         assert_eq!(s.filters().color.as_deref(), Some("Azul"));
         assert_eq!(s.current_name(), Some("a.mp4"));
         assert_eq!(s.position(), (0, 2));
-        s.next(); // pula o b
+        s.apply(Action::Next); // pula o b
         assert_eq!(s.current_name(), Some("c.webm"));
 
         s.change_filters(|f| f.color = Some("Laranja".into()));
@@ -1053,7 +1045,7 @@ mod tests {
 
         // Análise refeita com o mesmo filtro: fica no vídeo atual
         s.change_filters(|f| f.color = Some("Azul".into()));
-        s.next(); // c
+        s.apply(Action::Next); // c
         let mut again = Analysis::default();
         again.videos.insert("a.mp4".into(), color("Azul"));
         again.videos.insert("b.mov".into(), color("Laranja"));
@@ -1118,16 +1110,16 @@ mod tests {
     fn navegacao_da_a_volta() {
         let mut s = abc();
         assert_eq!(s.len(), 3);
-        s.prev();
+        s.apply(Action::Prev);
         assert_eq!(s.current_name(), Some("c.webm"));
-        s.next();
+        s.apply(Action::Next);
         assert_eq!(s.current_name(), Some("a.mp4"));
     }
 
     #[test]
     fn lista_nova_fica_no_video_atual() {
         let mut s = abc();
-        s.next();
+        s.apply(Action::Next);
         assert_eq!(s.current_name(), Some("b.mov"));
         // Copiaram um vídeo que vem antes na ordem: continua no b.mov
         let names = |v: &[&str]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>();
@@ -1164,7 +1156,7 @@ mod tests {
             vec!["escurecer", "devagar", "contador"]
         );
 
-        s.next();
+        s.apply(Action::Next);
         assert!(!s.current_look().dimmed && s.current_look().lyrics);
         assert!(s.look_of("a.mp4").dimmed); // na galeria, cada um com o seu
         s.apply(Action::ToggleLyrics);
@@ -1211,10 +1203,10 @@ mod tests {
         let mut s = abc();
         // a: favorito; b: excluído e contador; c: sem avaliação
         s.toggle_status(Status::Selecionado);
-        s.next();
+        s.apply(Action::Next);
         s.toggle_status(Status::Excluir);
         s.apply(Action::ToggleTagNamed(TAG_CONTADOR));
-        s.next();
+        s.apply(Action::Next);
         assert_eq!(s.current_name(), Some("c.webm"));
 
         s.apply(Action::CycleRatingFilter); // favoritos: vai para o a
@@ -1234,7 +1226,7 @@ mod tests {
         s.apply(Action::SetRatingFilter(RatingFilter::Selected));
         s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
         assert_eq!(s.current_name(), None);
-        s.next(); // sem vídeos no filtro, continua sem
+        s.apply(Action::Next); // sem vídeos no filtro, continua sem
         assert_eq!(s.current_name(), None);
         s.apply(Action::SetRatingFilter(RatingFilter::All));
         assert_eq!(s.current_name(), Some("a.mp4"));
@@ -1266,7 +1258,7 @@ mod tests {
         assert!(s.current_look().lyrics_white);
         s.apply(Action::ToggleTagNamed(TAG_LETRA_PRETA));
         assert!(!s.current_look().lyrics_white);
-        s.next();
+        s.apply(Action::Next);
         assert!(s.current_look().lyrics_white); // os outros continuam com letra branca
         let saved = store.last_saved().unwrap();
         assert_eq!(saved.mark("a.mp4").tags, vec![TAG_LETRA_PRETA]);
