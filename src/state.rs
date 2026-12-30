@@ -1,11 +1,12 @@
 //! Estado e regras de negócio do curador, sem nenhuma dependência de interface.
-//! A camada de UI (egui) só lê este estado e envia [`Action`]s. O disco (a
+//! A camada de UI (egui) só lê este estado; as ações dela viram operações
+//! daqui na `app::session::Session`. O disco (a
 //! lista de vídeos, as marcações, a análise e o estilo) fica atrás de um
 //! [`Store`].
 
 use crate::analysis::{self, Analysis, LoopCut, VideoAnalysis};
 use crate::curation::{Curation, Mark, Status};
-use crate::filters::{cycle, FilterSet, Video};
+use crate::filters::{FilterSet, Video};
 use crate::store::Store;
 use crate::style::LyricsStyle;
 use std::path::{Path, PathBuf};
@@ -64,137 +65,6 @@ impl Look {
     }
 }
 
-/// Ações disparadas por teclado ou botões (em qualquer janela).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Action {
-    Next,
-    Prev,
-    ToggleStatus(Status),
-    /// Índice na lista de tags (botões do rodapé).
-    ToggleTag(usize),
-    /// Tag pelo nome (teclas E, D, C, B).
-    ToggleTagNamed(&'static str),
-    CycleDisplayMode,
-    /// S: vídeo preenchendo a tela ↔ no tamanho original.
-    ToggleFill,
-    /// Liga/desliga a projeção nos monitores selecionados (F11).
-    ToggleProjection,
-    /// Fecha a projeção em todos os monitores.
-    StopProjection,
-    /// v: liga e desliga a tela simulada (a da janela de monitores).
-    ToggleSimulation,
-    /// r: na projeção com a tela simulada, troca entre o tamanho real dela
-    /// (em pixels) e a mesma proporção, o maior possível.
-    ToggleSimulatedSize,
-    /// Esc: fecha a janela aberta, sai da galeria ou para a projeção (nunca
-    /// fecha o app).
-    Escape,
-    /// Mostra/esconde a janela de escolha de monitores (M).
-    ToggleMonitorPanel,
-    /// Ctrl+M: liga/desliga o diagnóstico das telas (cada janela mostra o
-    /// monitor dela, a resolução e a proporção no lugar do vídeo).
-    ToggleIdentify,
-    /// Teclas 1 a 9 com a janela de monitores aberta: liga/desliga o monitor
-    /// de número n (contando de 1, como na janela).
-    ToggleMonitor(usize),
-    /// Resolução da tela simulada (largura, altura), na janela de monitores.
-    SetSimulatedSize(i32, i32),
-    /// ↑ / ↓: próxima / anterior combinação de borda e sombra da letra.
-    NextLyricsEffect,
-    PrevLyricsEffect,
-    /// Mostra/esconde a janela de escolha da fonte da letra (t f).
-    ToggleFontPanel,
-    /// Mostra/esconde a janela de edição do texto da letra (t e).
-    ToggleTextPanel,
-    /// Próximo / anterior bloco (slide) do texto (t n / t p, PageDown /
-    /// PageUp). Passar à mão desliga o temporizador.
-    NextSlide,
-    PrevSlide,
-    /// Liga/desliga a troca automática dos slides (t t).
-    ToggleSlideTimer,
-    /// t: abre o menu de texto (estilo which-key: a próxima tecla escolhe).
-    OpenTextMenu,
-    /// Fecha o menu de teclas (escolhida a opção, Esc ou tecla de fora).
-    CloseMenu,
-    /// t i: digitar o intervalo dos slides no menu (números e vírgula,
-    /// Backspace apaga, Enter confirma e liga o temporizador).
-    StartIntervalInput,
-    IntervalConfirm,
-    /// Digitando num campo (intervalo ou busca): uma letra, apagar antes e
-    /// depois do cursor, mover o cursor.
-    FieldChar(char),
-    FieldBackspace,
-    FieldDelete,
-    FieldCursor(CursorMove),
-    /// f: abre/fecha a janela de filtros (avaliação, tipo e cor).
-    ToggleFilterPanel,
-    /// Shift+F: desliga todos os filtros (avaliação, tipo, emenda, cor e a
-    /// busca pelo nome).
-    ClearFilters,
-    /// /: abre o campo da busca pelo nome.
-    StartSearch,
-    /// Digitando a busca: Enter (mantém) e Esc (volta à busca de antes).
-    SearchConfirm,
-    SearchCancel,
-    /// a (com a janela de filtros aberta): próximo filtro de avaliação (todos → favoritos → excluídos → não
-    /// avaliados).
-    CycleRatingFilter,
-    /// t (com a janela de filtros aberta): próximo filtro de tipo (todos →
-    /// fundos → contadores).
-    CycleKindFilter,
-    /// l (com a janela de filtros aberta): próximo filtro de emenda (todos →
-    /// com corte → sem corte).
-    CycleLoopFilter,
-    /// Cliques na janela de filtros.
-    SetRatingFilter(RatingFilter),
-    SetKindFilter(KindFilter),
-    SetLoopFilter(LoopFilter),
-    /// Filtrar pela opção de cor `i` de [`AppState::color_options`].
-    SetColorFilter(usize),
-    /// Ctrl+O: escolher outra pasta de vídeos.
-    ChangeFolder,
-    /// Shift+X: janela para apagar os vídeos marcados para excluir.
-    TogglePurgePanel,
-    /// Mandar os excluídos para a lixeira (confirmado na janela).
-    ConfirmPurge,
-    /// Ctrl+,: abre/fecha a janela de configurações.
-    ToggleSettingsPanel,
-    /// ? ou F1: abre/fecha a janela de atalhos.
-    ToggleHelpPanel,
-    /// p: liga/desliga a barra de progresso embaixo do vídeo.
-    ToggleProgress,
-    /// j: toca a emenda do loop (o fim e o começo do vídeo) e para.
-    PlaySeam,
-    /// Ctrl+Clique: abre o gerenciador de arquivos com o vídeo atual
-    /// selecionado.
-    RevealCurrent,
-    /// Shift+Clique: abre o gerenciador de arquivos com os vídeos que passam
-    /// pelos filtros selecionados.
-    RevealFiltered,
-    /// Shift+C: grava uma cópia mais leve do vídeo atual
-    /// (`fogo_compressed.mp4`).
-    Compress,
-    /// Shift+S: grava uma cópia sem som do vídeo atual (`fogo_muted.mp4`).
-    Mute,
-    /// G: abre/fecha a galeria (grade com vários vídeos).
-    ToggleGallery,
-    /// Setas na galeria: anda (colunas, linhas) na grade.
-    GridMove(isize, isize),
-    /// PageUp / PageDown na galeria.
-    GridPage(isize),
-    /// Home / End na galeria: primeiro / último vídeo.
-    GridHome,
-    GridEnd,
-    /// + / − na galeria: quadrinhos maiores (menos vídeos) / menores.
-    GridZoom(isize),
-    /// Clique num quadrinho: seleciona o vídeo (posição entre os filtrados).
-    SelectPosition(usize),
-    /// Enter na galeria: abre o vídeo selecionado em tamanho real.
-    OpenSelected,
-    /// L: esconde/mostra a letra (em todo o app).
-    ToggleLyrics,
-}
-
 /// Tamanhos da grade da galeria (colunas, linhas), do maior quadrinho para o
 /// menor.
 pub const GRIDS: &[(usize, usize)] = &[(2, 2), (3, 2), (4, 3), (5, 4), (6, 4), (8, 6), (10, 8)];
@@ -206,15 +76,6 @@ pub struct GalleryPage {
     pub items: Vec<(usize, String)>,
     pub page: usize,
     pub pages: usize,
-}
-
-/// Para onde vai o cursor de um campo (setas, Home, End).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CursorMove {
-    Left,
-    Right,
-    Home,
-    End,
 }
 
 #[derive(Clone)]
@@ -402,7 +263,7 @@ impl AppState {
     }
 
     /// Vai para o vídeo na posição `pos` entre os filtrados (limitada à lista).
-    fn select_position(&mut self, pos: isize) {
+    pub fn select_position(&mut self, pos: isize) {
         let visible = self.visible_list();
         if visible.is_empty() {
             return;
@@ -412,7 +273,8 @@ impl AppState {
         self.no_current = false;
     }
 
-    fn grid_move(&mut self, dx: isize, dy: isize) {
+    /// Setas na galeria: anda pela grade.
+    pub fn grid_move(&mut self, dx: isize, dy: isize) {
         let (pos, total) = self.position();
         let cols = self.grid().0 as isize;
         let target = pos as isize + dx + dy * cols;
@@ -624,7 +486,7 @@ impl AppState {
     }
 
     /// Anda `dir` (+1/-1) até o próximo vídeo que passa pelo filtro.
-    fn step(&mut self, dir: isize) {
+    pub fn step(&mut self, dir: isize) {
         let n = self.videos.len() as isize;
         for k in 1..=n {
             let i = (self.idx as isize + dir * k).rem_euclid(n) as usize;
@@ -716,6 +578,7 @@ impl AppState {
             Some(status)
         };
         self.save_mark(mark);
+        self.snap_to_visible();
     }
 
     pub fn toggle_tag(&mut self, tag_index: usize) {
@@ -729,6 +592,62 @@ impl AppState {
             mark.tags.push(tag);
         }
         self.save_mark(mark);
+        self.snap_to_visible();
+    }
+
+    /// A tag pelo nome (os indicadores e atalhos de uma tag fixa).
+    pub fn toggle_tag_named(&mut self, name: &str) {
+        if let Some(i) = self.curation.tags.iter().position(|t| t == name) {
+            self.toggle_tag(i);
+        }
+    }
+
+    /// H: o próximo modo de exibição.
+    pub fn cycle_display_mode(&mut self) {
+        self.display_mode = self.display_mode.next();
+    }
+
+    /// S: preencher a tela (cortando) ou o tamanho original.
+    pub fn toggle_fill(&mut self) {
+        self.fill = !self.fill;
+    }
+
+    /// L: esconde/mostra a letra (em todo o app).
+    pub fn toggle_lyrics(&mut self) {
+        self.lyrics_hidden = !self.lyrics_hidden;
+    }
+
+    /// G: entra ou sai da galeria.
+    pub fn toggle_gallery(&mut self) {
+        self.gallery = !self.gallery;
+        self.from_gallery = false;
+    }
+
+    /// PgUp / PgDn na galeria: uma página (`dir` = -1 / +1).
+    pub fn grid_page(&mut self, dir: isize) {
+        let (cols, rows) = self.grid();
+        let pos = self.position().0 as isize;
+        self.select_position(pos + dir * (cols * rows) as isize);
+    }
+
+    /// Ctrl+ / Ctrl−: quadrinhos maiores (`dir` = +1) ou menores.
+    pub fn grid_zoom(&mut self, dir: isize) {
+        self.grid = (self.grid as isize - dir).clamp(0, GRIDS.len() as isize - 1) as usize;
+    }
+
+    /// Enter na galeria: abre o selecionado em tamanho real (o Esc volta).
+    pub fn open_selected(&mut self) {
+        if self.gallery {
+            self.gallery = false;
+            self.from_gallery = true;
+        }
+    }
+
+    /// O filtro de cor pela posição na lista de [`AppState::color_options`].
+    pub fn set_color_filter(&mut self, i: usize) {
+        if let Some((color, _)) = self.color_options().get(i).cloned() {
+            self.change_filters(|f| f.color = color);
+        }
     }
 
     pub fn style(&self) -> &LyricsStyle {
@@ -753,7 +672,8 @@ impl AppState {
         }
     }
 
-    fn cycle_effect(&mut self, step: isize) {
+    /// E / Shift+E: o próximo efeito da letra (contorno, sombra...).
+    pub fn cycle_effect(&mut self, step: isize) {
         let mut s = self.style.clone();
         s.cycle_effect(step);
         self.set_style(s);
@@ -814,119 +734,12 @@ impl AppState {
         let mark = self.curation.mark(from);
         self.set_mark(to, mark)
     }
-
-    /// Aplica as ações de negócio. Retorna `false` para as que não são
-    /// tratadas aqui (janelas, projeção, slides), que ficam com a sessão
-    /// (`app::session`). A lista delas é explícita, para o compilador cobrar
-    /// um dono de cada ação nova.
-    pub fn apply(&mut self, action: Action) -> bool {
-        match action {
-            Action::Next => self.step(1),
-            Action::Prev => self.step(-1),
-            Action::ToggleStatus(s) => {
-                self.toggle_status(s);
-                self.snap_to_visible();
-            }
-            Action::ToggleTag(i) => {
-                self.toggle_tag(i);
-                self.snap_to_visible();
-            }
-            Action::ToggleTagNamed(name) => {
-                if let Some(i) = self.curation.tags.iter().position(|t| t == name) {
-                    self.toggle_tag(i);
-                    self.snap_to_visible();
-                }
-            }
-            Action::CycleDisplayMode => self.display_mode = self.display_mode.next(),
-            Action::ToggleFill => self.fill = !self.fill,
-            Action::NextLyricsEffect => self.cycle_effect(1),
-            Action::PrevLyricsEffect => self.cycle_effect(-1),
-            Action::ToggleProjection
-            | Action::ToggleSimulatedSize
-            | Action::ToggleSimulation
-            | Action::StopProjection
-            | Action::Escape
-            | Action::ToggleMonitorPanel
-            | Action::ToggleIdentify
-            | Action::ToggleMonitor(_)
-            | Action::SetSimulatedSize(..)
-            | Action::ToggleFontPanel
-            | Action::ToggleTextPanel
-            | Action::NextSlide
-            | Action::PrevSlide
-            | Action::ToggleSlideTimer
-            | Action::OpenTextMenu
-            | Action::CloseMenu
-            | Action::StartIntervalInput
-            | Action::IntervalConfirm
-            | Action::FieldChar(_)
-            | Action::FieldBackspace
-            | Action::FieldDelete
-            | Action::FieldCursor(_)
-            | Action::StartSearch
-            | Action::SearchConfirm
-            | Action::SearchCancel
-            | Action::ToggleFilterPanel
-            | Action::ChangeFolder
-            | Action::TogglePurgePanel
-            | Action::ConfirmPurge
-            | Action::ToggleSettingsPanel
-            | Action::ToggleHelpPanel
-            | Action::ToggleProgress
-            | Action::PlaySeam
-            | Action::RevealCurrent
-            | Action::RevealFiltered
-            | Action::Compress
-            | Action::Mute => return false,
-            Action::ToggleGallery => {
-                self.gallery = !self.gallery;
-                self.from_gallery = false;
-            }
-            Action::GridMove(dx, dy) => self.grid_move(dx, dy),
-            Action::GridPage(dir) => {
-                let (cols, rows) = self.grid();
-                let pos = self.position().0 as isize;
-                self.select_position(pos + dir * (cols * rows) as isize);
-            }
-            Action::GridHome => self.select_position(0),
-            Action::GridEnd => self.select_position(isize::MAX),
-            Action::GridZoom(dir) => {
-                self.grid = (self.grid as isize - dir).clamp(0, GRIDS.len() as isize - 1) as usize;
-            }
-            Action::SelectPosition(p) => self.select_position(p as isize),
-            Action::OpenSelected => {
-                if self.gallery {
-                    self.gallery = false;
-                    self.from_gallery = true;
-                }
-            }
-            Action::ToggleLyrics => self.lyrics_hidden = !self.lyrics_hidden,
-            Action::ClearFilters => self.change_filters(|f| *f = FilterSet::default()),
-            Action::CycleRatingFilter => {
-                self.change_filters(|f| f.rating = cycle(&RatingFilter::ALL, f.rating))
-            }
-            Action::CycleKindFilter => {
-                self.change_filters(|f| f.kind = cycle(&KindFilter::ALL, f.kind))
-            }
-            Action::CycleLoopFilter => {
-                self.change_filters(|f| f.loop_ = cycle(&LoopFilter::ALL, f.loop_))
-            }
-            Action::SetRatingFilter(r) => self.change_filters(|f| f.rating = r),
-            Action::SetKindFilter(k) => self.change_filters(|f| f.kind = k),
-            Action::SetLoopFilter(l) => self.change_filters(|f| f.loop_ = l),
-            Action::SetColorFilter(i) => {
-                if let Some((color, _)) = self.color_options().get(i).cloned() {
-                    self.change_filters(|f| f.color = color);
-                }
-            }
-        }
-        true
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filters::cycle;
     use crate::store::Memory;
 
     const ABC: &[&str] = &["a.mp4", "b.mov", "c.webm"];
@@ -962,7 +775,7 @@ mod tests {
         s.change_filters(|f| f.set_name(Some("  ".into()))); // só espaços: desliga
         assert_eq!(s.filters().name(), None);
         s.change_filters(|f| f.set_name(Some("ceu".into())));
-        s.apply(Action::ClearFilters);
+        s.change_filters(|f| *f = FilterSet::default());
         assert_eq!(s.filters().name(), None);
         assert_eq!(s.position().1, 4);
     }
@@ -991,17 +804,17 @@ mod tests {
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Cut), 1);
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Smooth), 1);
 
-        s.apply(Action::CycleLoopFilter); // com corte
+        s.change_filters(|f| f.loop_ = cycle(&LoopFilter::ALL, f.loop_)); // com corte
         assert_eq!(s.current_name(), Some("b.mov"));
         assert_eq!(s.position(), (0, 1));
 
         // Contador: o corte na volta é esperado
-        s.apply(Action::ToggleTagNamed(TAG_CONTADOR));
+        s.toggle_tag_named(TAG_CONTADOR);
         assert_eq!(s.loop_cut("b.mov"), LoopCut::Smooth);
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Cut), 0);
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Smooth), 2);
 
-        s.apply(Action::ClearFilters);
+        s.change_filters(|f| *f = FilterSet::default());
         assert_eq!(s.filters().loop_, LoopFilter::All);
     }
 
@@ -1024,13 +837,13 @@ mod tests {
         let mut s = analyzed(analysis);
         assert_eq!(s.color_groups()[0], ("Azul".to_string(), 2));
 
-        s.apply(Action::Next);
-        s.apply(Action::Next); // c (Azul)
+        s.step(1);
+        s.step(1); // c (Azul)
         s.change_filters(|f| f.color = Some("Azul".into()));
         assert_eq!(s.filters().color.as_deref(), Some("Azul"));
         assert_eq!(s.current_name(), Some("a.mp4"));
         assert_eq!(s.position(), (0, 2));
-        s.apply(Action::Next); // pula o b
+        s.step(1); // pula o b
         assert_eq!(s.current_name(), Some("c.webm"));
 
         s.change_filters(|f| f.color = Some("Laranja".into()));
@@ -1044,7 +857,7 @@ mod tests {
 
         // Análise refeita com o mesmo filtro: fica no vídeo atual
         s.change_filters(|f| f.color = Some("Azul".into()));
-        s.apply(Action::Next); // c
+        s.step(1); // c
         let mut again = Analysis::default();
         again.videos.insert("a.mp4".into(), color("Azul"));
         again.videos.insert("b.mov".into(), color("Laranja"));
@@ -1057,11 +870,11 @@ mod tests {
     fn trocar_de_pasta_mantem_a_exibicao_e_limpa_os_filtros() {
         let store = Arc::new(Memory::default().folder("um", ABC).folder("dois", ABC));
         let mut s = AppState::open(store, "um".into()).unwrap();
-        s.apply(Action::ToggleFill);
-        s.apply(Action::ToggleLyrics);
-        s.apply(Action::GridZoom(1));
+        s.toggle_fill();
+        s.toggle_lyrics();
+        s.grid_zoom(1);
         s.change_filters(|f| f.set_name(Some("b".into())));
-        s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
+        s.change_filters(|f| f.rating = RatingFilter::Unrated);
         let grid = s.grid();
         s.open_folder("dois".into()).unwrap();
         assert_eq!(s.video_dir(), PathBuf::from("dois"));
@@ -1094,8 +907,8 @@ mod tests {
                 .curation("dois", marks),
         );
         let mut s = AppState::open(store.clone(), "um".into()).unwrap();
-        s.apply(Action::ToggleStatus(Status::Selecionado)); // a.mp4, no "um"
-                                                            // A lixeira do "dois" terminou com o "um" aberto
+        s.toggle_status(Status::Selecionado); // a.mp4, no "um"
+                                              // A lixeira do "dois" terminou com o "um" aberto
         s.forget_marks(Path::new("dois"), &["velho.mp4".into()])
             .unwrap();
         let dois = store.curation_of("dois");
@@ -1109,16 +922,16 @@ mod tests {
     fn navegacao_da_a_volta() {
         let mut s = abc();
         assert_eq!(s.len(), 3);
-        s.apply(Action::Prev);
+        s.step(-1);
         assert_eq!(s.current_name(), Some("c.webm"));
-        s.apply(Action::Next);
+        s.step(1);
         assert_eq!(s.current_name(), Some("a.mp4"));
     }
 
     #[test]
     fn lista_nova_fica_no_video_atual() {
         let mut s = abc();
-        s.apply(Action::Next);
+        s.step(1);
         assert_eq!(s.current_name(), Some("b.mov"));
         // Copiaram um vídeo que vem antes na ordem: continua no b.mov
         let names = |v: &[&str]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>();
@@ -1155,10 +968,10 @@ mod tests {
             vec!["escurecer", "devagar", "contador"]
         );
 
-        s.apply(Action::Next);
+        s.step(1);
         assert!(!s.current_look().dimmed && s.current_look().lyrics);
         assert!(s.look_of("a.mp4").dimmed); // na galeria, cada um com o seu
-        s.apply(Action::ToggleLyrics);
+        s.toggle_lyrics();
         assert!(!s.look_of("b.mov").lyrics);
     }
 
@@ -1168,31 +981,31 @@ mod tests {
         let mut videos: Vec<&str> = names.iter().map(String::as_str).collect();
         videos.extend(ABC);
         let (mut s, _) = with(&videos);
-        s.apply(Action::ToggleGallery);
-        s.apply(Action::GridZoom(1)); // 3x2: 6 por página
+        s.toggle_gallery();
+        s.grid_zoom(1); // 3x2: 6 por página
         assert_eq!(s.grid(), (3, 2));
         assert_eq!(s.len(), 13);
         let page = s.gallery_page();
         assert_eq!((page.page, page.pages, page.items.len()), (0, 3, 6));
 
-        s.apply(Action::GridMove(0, 1)); // desce uma linha
+        s.grid_move(0, 1); // desce uma linha
         assert_eq!(s.position().0, 3);
-        s.apply(Action::GridMove(1, 0));
-        s.apply(Action::GridMove(1, 0));
-        s.apply(Action::GridMove(1, 0)); // passa da borda: próxima página
+        s.grid_move(1, 0);
+        s.grid_move(1, 0);
+        s.grid_move(1, 0); // passa da borda: próxima página
         assert_eq!(s.position().0, 6);
         assert_eq!(s.gallery_page().page, 1);
-        s.apply(Action::GridMove(0, -1));
-        s.apply(Action::GridMove(0, -1));
-        s.apply(Action::GridMove(0, -1)); // acima da primeira linha: fica
+        s.grid_move(0, -1);
+        s.grid_move(0, -1);
+        s.grid_move(0, -1); // acima da primeira linha: fica
         assert_eq!(s.position().0, 0);
-        s.apply(Action::GridEnd);
+        s.select_position(isize::MAX);
         assert_eq!(s.position().0, 12);
         assert_eq!(s.gallery_page().items.len(), 1);
-        s.apply(Action::GridPage(-1));
+        s.grid_page(-1);
         assert_eq!(s.position().0, 6);
-        s.apply(Action::SelectPosition(2));
-        s.apply(Action::OpenSelected);
+        s.select_position(2);
+        s.open_selected();
         assert!(!s.in_gallery() && s.gallery_back_pending());
         assert_eq!(s.position().0, 2);
     }
@@ -1202,19 +1015,19 @@ mod tests {
         let mut s = abc();
         // a: favorito; b: excluído e contador; c: sem avaliação
         s.toggle_status(Status::Selecionado);
-        s.apply(Action::Next);
+        s.step(1);
         s.toggle_status(Status::Excluir);
-        s.apply(Action::ToggleTagNamed(TAG_CONTADOR));
-        s.apply(Action::Next);
+        s.toggle_tag_named(TAG_CONTADOR);
+        s.step(1);
         assert_eq!(s.current_name(), Some("c.webm"));
 
-        s.apply(Action::CycleRatingFilter); // favoritos: vai para o a
+        s.change_filters(|f| f.rating = cycle(&RatingFilter::ALL, f.rating)); // favoritos: vai para o a
         assert_eq!(s.filters().rating, RatingFilter::Selected);
         assert_eq!(s.current_name(), Some("a.mp4"));
         assert_eq!(s.position(), (0, 1));
         assert_eq!(s.count_with(|f| f.rating = RatingFilter::Unrated), 1);
 
-        s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
+        s.change_filters(|f| f.rating = RatingFilter::Unrated);
         assert_eq!(s.current_name(), Some("c.webm"));
         // Marcado, sai do filtro mas continua na tela (fora da galeria)
         s.toggle_status(Status::Selecionado);
@@ -1222,21 +1035,21 @@ mod tests {
         assert!(!s.current_visible());
         assert_eq!(s.position().1, 0);
         // Mas trocar para um filtro sem nenhum vídeo deixa a tela sem vídeo
-        s.apply(Action::SetRatingFilter(RatingFilter::Selected));
-        s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
+        s.change_filters(|f| f.rating = RatingFilter::Selected);
+        s.change_filters(|f| f.rating = RatingFilter::Unrated);
         assert_eq!(s.current_name(), None);
-        s.apply(Action::Next); // sem vídeos no filtro, continua sem
+        s.step(1); // sem vídeos no filtro, continua sem
         assert_eq!(s.current_name(), None);
-        s.apply(Action::SetRatingFilter(RatingFilter::All));
+        s.change_filters(|f| f.rating = RatingFilter::All);
         assert_eq!(s.current_name(), Some("a.mp4"));
 
-        s.apply(Action::ClearFilters);
-        s.apply(Action::CycleKindFilter); // fundos
-        s.apply(Action::CycleKindFilter); // contadores
+        s.change_filters(|f| *f = FilterSet::default());
+        s.change_filters(|f| f.kind = cycle(&KindFilter::ALL, f.kind)); // fundos
+        s.change_filters(|f| f.kind = cycle(&KindFilter::ALL, f.kind)); // contadores
         assert_eq!(s.filters().kind, KindFilter::Counters);
         assert_eq!(s.current_name(), Some("b.mov"));
         assert_eq!(s.count_with(|f| f.kind = KindFilter::Backgrounds), 2);
-        s.apply(Action::CycleKindFilter); // volta a todos
+        s.change_filters(|f| f.kind = cycle(&KindFilter::ALL, f.kind)); // volta a todos
         assert_eq!(s.filters().kind, KindFilter::All);
         assert!(!s.filters().is_active());
     }
@@ -1244,9 +1057,9 @@ mod tests {
     #[test]
     fn galeria_pula_o_marcado_que_sai_do_filtro() {
         let mut s = abc();
-        s.apply(Action::ToggleGallery);
-        s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
-        s.apply(Action::ToggleStatus(Status::Excluir)); // a sai
+        s.toggle_gallery();
+        s.change_filters(|f| f.rating = RatingFilter::Unrated);
+        s.toggle_status(Status::Excluir); // a sai
         assert_eq!(s.current_name(), Some("b.mov"));
         assert_eq!(s.position(), (0, 2));
     }
@@ -1255,9 +1068,9 @@ mod tests {
     fn letra_preta_vale_so_para_o_video_e_grava() {
         let (mut s, store) = with(ABC);
         assert!(s.current_look().lyrics_white);
-        s.apply(Action::ToggleTagNamed(TAG_LETRA_PRETA));
+        s.toggle_tag_named(TAG_LETRA_PRETA);
         assert!(!s.current_look().lyrics_white);
-        s.apply(Action::Next);
+        s.step(1);
         assert!(s.current_look().lyrics_white); // os outros continuam com letra branca
         let saved = store.last_saved().unwrap();
         assert_eq!(saved.mark("a.mp4").tags, vec![TAG_LETRA_PRETA]);
@@ -1268,8 +1081,8 @@ mod tests {
     /// pelo mesmo caminho das outras.
     fn copia_herda_as_marcacoes() {
         let (mut s, store) = with(ABC);
-        s.apply(Action::ToggleStatus(Status::Selecionado));
-        s.apply(Action::ToggleTagNamed(TAG_ESCURECER));
+        s.toggle_status(Status::Selecionado);
+        s.toggle_tag_named(TAG_ESCURECER);
         s.copy_mark("a.mp4", "a-leve.mp4").unwrap();
         let saved = store.last_saved().unwrap();
         assert_eq!(saved.mark("a-leve.mp4"), saved.mark("a.mp4"));
@@ -1285,11 +1098,11 @@ mod tests {
     fn gravacao_que_falha_nao_marca() {
         let store = Arc::new(Memory::default().folder("pasta", ABC).failing());
         let mut s = AppState::open(store, "pasta".into()).unwrap();
-        s.apply(Action::ToggleStatus(Status::Selecionado));
+        s.toggle_status(Status::Selecionado);
         assert_eq!(s.current_mark().status, None);
         assert!(s.error().unwrap().contains("disco cheio"));
         assert!(s.copy_mark("a.mp4", "a-leve.mp4").is_err());
-        s.apply(Action::NextLyricsEffect);
+        s.cycle_effect(1);
         assert!(s.error().unwrap().contains("estilo"));
     }
 
@@ -1299,12 +1112,12 @@ mod tests {
     fn esc_volta_pela_galeria() {
         let mut s = abc();
         assert!(!s.gallery_back_pending());
-        s.apply(Action::ToggleGallery);
+        s.toggle_gallery();
         assert!(s.gallery_back_pending());
         s.gallery_back();
         assert!(!s.in_gallery() && !s.gallery_back_pending());
-        s.apply(Action::ToggleGallery);
-        s.apply(Action::OpenSelected);
+        s.toggle_gallery();
+        s.open_selected();
         assert!(!s.in_gallery() && s.gallery_back_pending());
         s.gallery_back();
         assert!(s.in_gallery());

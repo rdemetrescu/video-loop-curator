@@ -1360,12 +1360,12 @@ mod tests {
             ("1 / 2", Ok("a.mp4".into()))
         );
         // Favoritado com o filtro "não avaliados": continua na tela, fora da conta
-        s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
-        s.apply(Action::ToggleStatus(Status::Selecionado));
+        s.change_filters(|f| f.rating = RatingFilter::Unrated);
+        s.toggle_status(Status::Selecionado);
         let text = of(&s);
         assert_eq!(text.counter, "– / 1");
         assert_eq!(text.filters, [(None, "Não avaliados".to_string())]);
-        s.apply(Action::SetRatingFilter(RatingFilter::Excluded));
+        s.change_filters(|f| f.rating = RatingFilter::Excluded);
         assert_eq!(
             of(&s).current,
             Err("Nenhum vídeo passa pelos filtros (Shift+F desliga todos).")

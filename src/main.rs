@@ -2,6 +2,7 @@
 // cliques); quem roda pelo terminal com opções reaproveita o console de lá.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod action;
 mod analysis;
 mod app;
 mod aspect;

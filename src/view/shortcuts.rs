@@ -6,8 +6,9 @@
 //! As teclas próprias de cada janela (a, t, l nos filtros; 1 a 9 nos
 //! monitores...) ficam em `keys::window_key`: cada janela as mostra.
 
+use crate::action::Action;
 use crate::curation::Status;
-use crate::state::{Action, TAG_CONTADOR, TAG_DEVAGAR, TAG_ESCURECER, TAG_LETRA_PRETA};
+use crate::state::{TAG_CONTADOR, TAG_DEVAGAR, TAG_ESCURECER, TAG_LETRA_PRETA};
 use eframe::egui::{Key, Modifiers};
 
 /// Onde vale um atalho.

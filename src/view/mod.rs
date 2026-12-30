@@ -28,13 +28,14 @@ pub use settings::*;
 pub use shortcuts::*;
 pub use widgets::*;
 
+use crate::action::Action;
 use crate::analysis::VideoAnalysis;
 use crate::curation::{Mark, Status};
 use crate::fonts::FontCatalog;
 use crate::monitors::Monitor;
 use crate::state::{
-    Action, AppState, DisplayMode, KindFilter, Look, LoopFilter, RatingFilter, TAG_CONTADOR,
-    TAG_DEVAGAR, TAG_ESCURECER,
+    AppState, DisplayMode, KindFilter, Look, LoopFilter, RatingFilter, TAG_CONTADOR, TAG_DEVAGAR,
+    TAG_ESCURECER,
 };
 use crate::style::{FontChoice, LyricsStyle};
 use crate::video_info::{fmt_number, mbps_label, size_label, Alert, VideoInfo};

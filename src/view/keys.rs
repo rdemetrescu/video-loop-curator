@@ -2,7 +2,7 @@
 //! do vídeo, da galeria e do menu t vêm da tabela de [`super::shortcuts`]).
 
 use super::*;
-use crate::state::CursorMove;
+use crate::action::CursorMove;
 
 /// Onde valem as teclas agora.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

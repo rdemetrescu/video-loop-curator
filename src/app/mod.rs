@@ -24,10 +24,11 @@ use session::{Effect, Env, Session, WindowEvent};
 use slides::Slides;
 use work::Work;
 
+use crate::action::Action;
 use crate::fonts::LazyCatalog;
 use crate::monitors;
 use crate::player::Player;
-use crate::state::{Action, AppState, DisplayMode};
+use crate::state::{AppState, DisplayMode};
 use crate::style::FontChoice;
 use crate::view::{self, Scene, Win};
 use eframe::egui;

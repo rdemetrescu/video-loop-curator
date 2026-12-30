@@ -289,7 +289,6 @@ impl<P: Playback> Current<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Action;
     use crate::store::Memory;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -372,7 +371,7 @@ mod tests {
         let (first, _) = c.shown(&s, None, alert, t0);
         assert_eq!(first.name, a);
 
-        s.apply(Action::Next);
+        s.step(1);
         s.toggle_tag(0); // o b.mp4 fica escurecido
         c.sync(&s, false, t0);
         assert_eq!(fake(&mut c).loaded.len(), 2);
@@ -389,7 +388,7 @@ mod tests {
         assert_ne!(new.info, first.info);
 
         // Um vídeo que não abre: depois de 1 s, mostra o novo assim mesmo
-        s.apply(Action::Next);
+        s.step(1);
         c.sync(&s, false, t0 + ms(500));
         assert_eq!(
             shown_name(&mut c, &s, t0 + ms(900)),
@@ -413,7 +412,7 @@ mod tests {
         assert_eq!(c.play_seam(t0), SeamStart::Started);
         assert_eq!(fake(&mut c).seeks, [28.0]);
 
-        s.apply(Action::Next);
+        s.step(1);
         fake(&mut c).duration = None;
         c.sync(&s, false, t0);
         c.poll_seam(t0);
@@ -423,7 +422,7 @@ mod tests {
         assert_eq!(fake(&mut c).seeks, [28.0, 18.0]);
 
         // A galeria para o vídeo e desliga o modo
-        s.apply(Action::ToggleGallery);
+        s.toggle_gallery();
         c.sync(&s, false, t0);
         assert!(fake(&mut c).paused && !c.in_seam());
     }
@@ -450,8 +449,8 @@ mod tests {
         let alert = BitrateAlert::default();
         c.sync(&s, false, t0);
         let (playing, _) = c.shown(&s, None, alert, t0);
-        s.apply(Action::ToggleGallery);
-        s.apply(Action::Next);
+        s.toggle_gallery();
+        s.step(1);
         let probe = Probe {
             fps: Some(25.0),
             ..Probe::default()

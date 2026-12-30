@@ -10,11 +10,13 @@ use super::panels::Panels;
 use super::projection::Projection;
 use super::slides::{Slides, SLIDE_INTERVAL};
 use super::work::{Copied, Done, Purged};
+use crate::action::Action;
 use crate::analysis::AnalysisResult;
 use crate::compress::Kind;
 use crate::curation::PurgePlan;
+use crate::filters::{cycle, FilterSet, KindFilter, LoopFilter, RatingFilter};
 use crate::settings::Settings;
-use crate::state::{Action, AppState};
+use crate::state::AppState;
 use crate::style::LyricsStyle;
 use crate::video_info::{fmt_number, size_label};
 use crate::view::{self, Win};
@@ -126,9 +128,11 @@ pub(super) enum Effect {
 }
 
 impl Session {
-    /// Aplica uma ação: as de negócio vão para o `AppState` (seguidas do
-    /// aviso rápido, se houver); as de interface (janelas, projeção, slides)
-    /// são tratadas aqui.
+    /// Aplica uma ação. Cada [`Action`] tem um braço só no `match` (o
+    /// compilador cobra o de uma ação nova): as do vídeo atual, das
+    /// marcações e da exibição viram operações do `AppState` (ver
+    /// [`Session::change`]); as das janelas, da projeção e dos slides são
+    /// tratadas aqui.
     pub(super) fn handle(&mut self, action: Action, env: &Env) -> Vec<Effect> {
         let mut out = self.act(action, env);
         self.settle(&mut out);
@@ -203,19 +207,67 @@ impl Session {
 
     fn act(&mut self, action: Action, env: &Env) -> Vec<Effect> {
         let mut out = Vec::new();
-        if self.state.apply(action) {
-            self.panels.purge_plan = None; // as marcações podem ter mudado
-                                           // A próxima vez a galeria abre nesta grade
-            if matches!(action, Action::GridZoom(_)) && self.settings.galeria != self.state.grid() {
-                self.settings.galeria = self.state.grid();
-                out.push(Effect::SaveSettings);
-            }
-            out.push(Effect::Repaint);
-            self.toast_after(action, &mut out);
-            return out;
-        }
         let toast = |out: &mut Vec<Effect>, text: String| out.push(Effect::Toast(text));
         match action {
+            // O vídeo atual, as marcações e a exibição: no AppState
+            Action::Next => return self.change(action, out, |s| s.step(1)),
+            Action::Prev => return self.change(action, out, |s| s.step(-1)),
+            Action::ToggleStatus(status) => {
+                return self.change(action, out, |s| s.toggle_status(status))
+            }
+            Action::ToggleTag(i) => return self.change(action, out, |s| s.toggle_tag(i)),
+            Action::ToggleTagNamed(name) => {
+                return self.change(action, out, |s| s.toggle_tag_named(name))
+            }
+            Action::CycleDisplayMode => {
+                return self.change(action, out, |s| s.cycle_display_mode())
+            }
+            Action::ToggleFill => return self.change(action, out, |s| s.toggle_fill()),
+            Action::NextLyricsEffect => return self.change(action, out, |s| s.cycle_effect(1)),
+            Action::PrevLyricsEffect => return self.change(action, out, |s| s.cycle_effect(-1)),
+            Action::ToggleLyrics => return self.change(action, out, |s| s.toggle_lyrics()),
+            Action::ToggleGallery => return self.change(action, out, |s| s.toggle_gallery()),
+            Action::GridMove(dx, dy) => return self.change(action, out, |s| s.grid_move(dx, dy)),
+            Action::GridPage(dir) => return self.change(action, out, |s| s.grid_page(dir)),
+            Action::GridHome => return self.change(action, out, |s| s.select_position(0)),
+            Action::GridEnd => return self.change(action, out, |s| s.select_position(isize::MAX)),
+            Action::GridZoom(dir) => return self.change(action, out, |s| s.grid_zoom(dir)),
+            Action::SelectPosition(p) => {
+                return self.change(action, out, |s| s.select_position(p as isize))
+            }
+            Action::OpenSelected => return self.change(action, out, |s| s.open_selected()),
+            Action::ClearFilters => {
+                return self.change(action, out, |s| {
+                    s.change_filters(|f| *f = FilterSet::default())
+                })
+            }
+            Action::CycleRatingFilter => {
+                return self.change(action, out, |s| {
+                    s.change_filters(|f| f.rating = cycle(&RatingFilter::ALL, f.rating))
+                })
+            }
+            Action::CycleKindFilter => {
+                return self.change(action, out, |s| {
+                    s.change_filters(|f| f.kind = cycle(&KindFilter::ALL, f.kind))
+                })
+            }
+            Action::CycleLoopFilter => {
+                return self.change(action, out, |s| {
+                    s.change_filters(|f| f.loop_ = cycle(&LoopFilter::ALL, f.loop_))
+                })
+            }
+            Action::SetRatingFilter(r) => {
+                return self.change(action, out, |s| s.change_filters(|f| f.rating = r))
+            }
+            Action::SetKindFilter(k) => {
+                return self.change(action, out, |s| s.change_filters(|f| f.kind = k))
+            }
+            Action::SetLoopFilter(l) => {
+                return self.change(action, out, |s| s.change_filters(|f| f.loop_ = l))
+            }
+            Action::SetColorFilter(i) => {
+                return self.change(action, out, |s| s.set_color_filter(i))
+            }
             Action::ToggleProjection => {
                 if self.projection.active {
                     self.projection.active = false;
@@ -491,7 +543,7 @@ impl Session {
                     out.push(Effect::LoadFontCatalog);
                 }
             }
-            _ => {}
+            Action::ChangeFolder => {} // o seletor já está aberto
         }
         out
     }
@@ -724,6 +776,33 @@ impl Session {
 
     /// Aviso rápido depois de uma ação do estado (estilo, tamanho, grade,
     /// filtros...).
+    /// Uma ação do vídeo atual, das marcações ou da exibição: `f` muda o
+    /// `AppState`, a tela redesenha e, conforme a ação, um aviso, gravar a
+    /// grade ou refazer o plano da janela de apagar.
+    fn change(
+        &mut self,
+        action: Action,
+        mut out: Vec<Effect>,
+        f: impl FnOnce(&mut AppState),
+    ) -> Vec<Effect> {
+        f(&mut self.state);
+        out.push(Effect::Repaint);
+        match action {
+            // As marcações mudaram
+            Action::ToggleStatus(_) | Action::ToggleTag(_) | Action::ToggleTagNamed(_) => {
+                self.panels.purge_plan = None
+            }
+            // A próxima vez a galeria abre nesta grade
+            Action::GridZoom(_) if self.settings.galeria != self.state.grid() => {
+                self.settings.galeria = self.state.grid();
+                out.push(Effect::SaveSettings);
+            }
+            _ => {}
+        }
+        self.toast_after(action, &mut out);
+        out
+    }
+
     fn toast_after(&self, action: Action, out: &mut Vec<Effect>) {
         let msg = match action {
             Action::NextLyricsEffect | Action::PrevLyricsEffect => {
