@@ -11,6 +11,8 @@ use std::path::Path;
 pub trait Store: Send + Sync {
     /// Os vídeos da pasta, em ordem.
     fn list_videos(&self, dir: &Path) -> Vec<String>;
+    /// A pasta já tem um arquivo com este nome.
+    fn exists(&self, dir: &Path, name: &str) -> bool;
     /// Lê as marcações da pasta (nenhuma, se ela ainda não tem o arquivo).
     fn load_curation(&self, dir: &Path) -> Result<Curation, String>;
     /// Lê a análise da pasta, se ela já foi analisada.
@@ -27,6 +29,10 @@ pub struct Disk;
 impl Store for Disk {
     fn list_videos(&self, dir: &Path) -> Vec<String> {
         curation::list_video_names(dir)
+    }
+
+    fn exists(&self, dir: &Path, name: &str) -> bool {
+        dir.join(name).exists()
     }
 
     fn load_curation(&self, dir: &Path) -> Result<Curation, String> {
@@ -104,6 +110,12 @@ impl Memory {
 impl Store for Memory {
     fn list_videos(&self, dir: &Path) -> Vec<String> {
         self.folders.get(dir).cloned().unwrap_or_default()
+    }
+
+    fn exists(&self, dir: &Path, name: &str) -> bool {
+        self.folders
+            .get(dir)
+            .is_some_and(|v| v.iter().any(|n| n == name))
     }
 
     fn load_curation(&self, dir: &Path) -> Result<Curation, String> {

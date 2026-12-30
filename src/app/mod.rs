@@ -12,6 +12,7 @@ mod current;
 mod gallery;
 mod panels;
 mod projection;
+mod session;
 mod slides;
 mod work;
 
@@ -19,7 +20,8 @@ use current::{Current, SeamStart};
 use gallery::GalleryRuntime;
 use panels::Panels;
 use projection::{projection_id, Projection};
-use slides::{Slides, SLIDE_INTERVAL};
+use session::{Effect, Env, Session};
+use slides::Slides;
 use work::{Copied, Done, Purged, Work};
 
 use crate::fonts::LazyCatalog;
@@ -27,7 +29,7 @@ use crate::monitors;
 use crate::player::Player;
 use crate::state::{Action, AppState, DisplayMode};
 use crate::style::FontChoice;
-use crate::video_info::{fmt_number, size_label, VideoInfo};
+use crate::video_info::{size_label, VideoInfo};
 use crate::view::{self, Scene, Win};
 use eframe::egui;
 use std::path::PathBuf;
@@ -40,27 +42,20 @@ const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
 /// Tempo que os avisos rápidos (estilo, tamanho, slide…) ficam na tela.
 const TOAST_DURATION: Duration = Duration::from_millis(1500);
 
-/// Tamanho máximo dos campos do menu: a busca pelo nome e o intervalo
-/// dos slides ("600" ou "2,5").
-const SEARCH_MAX_CHARS: usize = 60;
-const INTERVAL_MAX_CHARS: usize = 5;
-
 /// Quantos vídeos que a análise não conseguiu ler aparecem nas
 /// configurações (o resto vira "… e mais N").
 const LISTED_FAILURES: usize = 5;
 
 /// Estado do app compartilhado entre a janela principal e as de projeção.
 struct Core {
-    state: AppState,
+    /// O estado que as ações mudam (ver [`Session::handle`]).
+    session: Session,
     player: Option<Player>,
     player_error: Option<String>,
     /// O vídeo aberto no mpv, o que a tela mostra na troca e o modo emenda.
     current: Current,
     /// Janela condutora (também lida pela thread do mpv).
     driver: Arc<Mutex<egui::ViewportId>>,
-    projection: Projection,
-    panels: Panels,
-    slides: Slides,
     gallery: GalleryRuntime,
     /// Fontes do sistema, procuradas na primeira vez que a janela abre.
     catalog: Option<LazyCatalog>,
@@ -84,9 +79,6 @@ struct Core {
     /// Shift segurado na janela com o foco (e qual é ela): todas as janelas
     /// espiam as informações juntas, não só a que recebe o teclado.
     peek: Option<egui::ViewportId>,
-    /// Na projeção com a tela simulada: ela no tamanho real, em pixels (r),
-    /// em vez de na mesma proporção, o maior possível.
-    simulated_exact: bool,
     /// Espiar sempre, como se o Shift estivesse segurado
     /// (`VIDEO_CURATOR_PEEK=1`): para tirar capturas de tela.
     always_peek: bool,
@@ -96,8 +88,6 @@ struct Core {
     /// o mpv ter os do novo, e aí mudam todos juntos (sem piscar nem misturar
     /// os dois vídeos).
     shown_info: Option<VideoInfo>,
-    /// Configurações do app (Ctrl+,), gravadas na pasta de configuração.
-    settings: crate::settings::Settings,
 }
 
 /// O `Core` guarda recursos OpenGL e do mpv que não são `Send`. As closures das
@@ -120,364 +110,66 @@ impl CoreCell {
 impl Core {
     /// Projetando: a primeira janela de projeção; senão a principal.
     fn driver_id(&self) -> egui::ViewportId {
-        self.projection
+        self.session
+            .projection
             .ids()
             .first()
             .copied()
             .unwrap_or(egui::ViewportId::ROOT)
     }
 
-    /// Aplica uma ação: as de negócio vão para o `AppState` (seguidas do
-    /// aviso rápido, se houver); as de interface (janelas, projeção, slides)
-    /// são tratadas aqui.
+    /// Aplica uma ação (ver [`Session::handle`]) e depois o que ela pede.
     fn handle(&mut self, ctx: &egui::Context, action: Action) {
-        if self.state.apply(action) {
-            self.panels.purge_plan = None; // as marcações podem ter mudado
-                                           // A próxima vez a galeria abre nesta grade
-            if matches!(action, Action::GridZoom(_)) && self.settings.galeria != self.state.grid() {
-                self.settings.galeria = self.state.grid();
-                self.save_settings(ctx);
-            }
-            self.toast_after(ctx, action);
-            return;
-        }
-        match action {
-            Action::ToggleProjection => {
-                if self.projection.active {
-                    self.projection.active = false;
-                } else if self.projection.selected.iter().any(|s| *s) {
-                    self.projection.active = true;
-                    self.projection.error = None;
-                } else {
-                    self.projection.error =
-                        Some("Nenhum monitor selecionado para projeção (tecla m)".into());
-                }
-            }
-            Action::StopProjection => self.projection.active = false,
-            Action::ToggleSimulation => {
-                self.settings.simular_tela = !self.settings.simular_tela;
-                self.save_settings(ctx);
-                let (w, h) = self.settings.resolucao_simulada;
-                let msg = if self.settings.simular_tela {
-                    format!("Vendo como na tela simulada, {w}×{h} (v volta à tela real)")
-                } else {
-                    "Vendo na tela real (v simula a outra tela)".to_string()
-                };
-                self.toast(ctx, msg);
-                self.repaint_all(ctx);
-            }
-            Action::ToggleSimulatedSize => {
-                // Como na janela de monitores: dá para escolher antes de
-                // projetar; só vale na projeção
-                let msg = match self.settings.simulated() {
-                    None => "r: só com a tela simulada ligada (v)".to_string(),
-                    Some((w, h)) => {
-                        self.simulated_exact = !self.simulated_exact;
-                        let size = if self.simulated_exact {
-                            format!("no tamanho real ({w}×{h} pixels)")
-                        } else {
-                            format!("{w}×{h}, o maior possível")
-                        };
-                        let later = if self.projection.active {
-                            ""
-                        } else {
-                            " (vale na projeção, F11)"
-                        };
-                        format!("Tela simulada {size}{later}")
-                    }
-                };
-                self.toast(ctx, msg);
-                self.repaint_all(ctx);
-            }
-            // Esc fecha primeiro o que está por cima (ver Panels::escape);
-            // depois sai do modo emenda; depois sai da galeria (ou volta a
-            // ela, se o vídeo foi aberto por lá); depois para a projeção.
-            // Nunca fecha o app (isso é com Alt+F4, de qualquer tela)
-            Action::Escape => {
-                if self.panels.escape() {
-                } else if self.current.in_seam() {
-                    self.current.stop_seam();
-                } else if self.state.gallery_back_pending() {
-                    self.state.gallery_back();
-                } else {
-                    self.projection.active = false;
-                }
-            }
-            Action::ToggleIdentify => {
-                self.panels.identify = !self.panels.identify;
-                self.repaint_all(ctx);
-            }
-            Action::ToggleMonitorPanel => {
-                self.panels.toggle(Win::Monitors);
-            }
-            // Só com a janela de monitores aberta; número sem monitor não faz nada
-            Action::ToggleMonitor(n) if self.panels.is_open(Win::Monitors) => {
-                if let Some(sel) = n
-                    .checked_sub(1)
-                    .and_then(|i| self.projection.selected.get_mut(i))
-                {
-                    *sel = !*sel;
-                }
-            }
-            Action::ToggleMonitor(_) => {}
-            Action::SetSimulatedSize(w, h) => {
-                self.settings.resolucao_simulada = (w, h);
-                self.save_settings(ctx);
-                self.repaint_all(ctx);
-            }
-            Action::ConfirmPurge => {
-                if let Some(plan) = self.panels.purge_plan.take() {
-                    self.panels.open = None;
-                    self.start_purge(plan);
-                }
-            }
-            Action::NextSlide | Action::PrevSlide => {
-                let delta = if action == Action::NextSlide { 1 } else { -1 };
-                let timer_was_on = self.slides.timer;
-                if let Some((slide, total)) = self.slides.step(self.state.style(), delta) {
-                    let note = if timer_was_on {
-                        " · temporizador desligado"
-                    } else {
-                        ""
-                    };
-                    self.toast(ctx, format!("Slide {} de {}{}", slide, total, note));
-                }
-            }
-            Action::ToggleSlideTimer => {
-                self.slides.toggle_timer();
-                let msg = if self.slides.timer {
-                    format!(
-                        "Temporizador dos slides ligado ({})",
-                        secs_label(self.state.style().slide_interval_secs)
-                    )
-                } else {
-                    "Temporizador dos slides desligado".to_string()
-                };
-                self.toast(ctx, msg);
-            }
-            // O menu é mais uma janela: abrir fecha a que estiver aberta
-            Action::OpenTextMenu => {
-                self.panels.close_all();
-                self.set_menu(ctx, view::Menu::Text);
-            }
-            Action::CloseMenu => self.set_menu(ctx, view::Menu::None),
-            Action::StartIntervalInput => {
-                // Começa com o valor atual, selecionado: Enter o confirma, e o
-                // primeiro número digitado o substitui
-                let now = fmt_number(self.state.style().slide_interval_secs);
-                self.set_menu(ctx, view::Menu::Interval(view::TextField::with(now)));
-            }
-            Action::StartSearch => {
-                // A busca de antes fica guardada para o Esc voltar a ela
-                self.panels.close_all();
-                self.panels.search_before = self.state.filters().name().map(str::to_string);
-                // Uma busca já ligada vem selecionada, como no intervalo
-                let now = self.panels.search_before.clone().unwrap_or_default();
-                self.set_menu(ctx, view::Menu::Search(view::TextField::with(now)));
-            }
-            Action::FieldChar(_)
-            | Action::FieldBackspace
-            | Action::FieldDelete
-            | Action::FieldCursor(_) => {
-                let (field, search) = match &mut self.panels.menu {
-                    view::Menu::Search(f) => (f, true),
-                    view::Menu::Interval(f) => (f, false),
-                    _ => return,
-                };
-                match action {
-                    Action::FieldChar(c) if search => field.insert(c, SEARCH_MAX_CHARS),
-                    // O intervalo: com uma vírgula só
-                    Action::FieldChar(c) => {
-                        let c = if c == '.' { ',' } else { c };
-                        if !(c == ',' && !field.selected && field.text.contains(',')) {
-                            field.insert(c, INTERVAL_MAX_CHARS);
-                        }
-                    }
-                    Action::FieldBackspace => field.backspace(),
-                    Action::FieldDelete => field.delete(),
-                    Action::FieldCursor(m) => field.move_cursor(m),
-                    _ => {}
-                }
-                if search && !matches!(action, Action::FieldCursor(_)) {
-                    let text = field.text.clone();
-                    self.state.change_filters(|f| f.set_name(Some(text)));
-                }
-                self.repaint_all(ctx);
-            }
-            Action::SearchConfirm => self.set_menu(ctx, view::Menu::None),
-            Action::SearchCancel => {
-                let before = self.panels.search_before.take();
-                self.state.change_filters(|f| f.set_name(before));
-                self.set_menu(ctx, view::Menu::None);
-            }
-            Action::IntervalConfirm => {
-                let typed = match &self.panels.menu {
-                    view::Menu::Interval(f) => f.text.replace(',', "."),
-                    _ => String::new(),
-                };
-                self.set_menu(ctx, view::Menu::None);
-                match typed.parse::<f64>() {
-                    Ok(secs) if SLIDE_INTERVAL.contains(&secs) => {
-                        let mut style = self.state.style().clone();
-                        style.slide_interval_secs = secs;
-                        self.state.set_style(style);
-                        self.slides.timer = true;
-                        self.slides.since = Instant::now();
-                        self.toast(
-                            ctx,
-                            format!("Slides a cada {} · temporizador ligado", secs_label(secs)),
-                        );
-                    }
-                    _ if typed.is_empty() => {}
-                    _ => self.toast(
-                        ctx,
-                        format!(
-                            "Intervalo inválido (de {} a {})",
-                            fmt_number(*SLIDE_INTERVAL.start()),
-                            secs_label(*SLIDE_INTERVAL.end())
-                        ),
-                    ),
-                }
-            }
-            Action::ToggleTextPanel => {
-                let open = self.panels.toggle(Win::Text);
-                self.panels.focus_text = open;
-                if open {
-                    self.panels.text_draft = Some(self.state.style().text.clone());
-                }
-            }
-            Action::Compress => self.start_compress(ctx, crate::compress::Kind::Compress),
-            Action::Mute => self.start_compress(ctx, crate::compress::Kind::Mute),
-            Action::RevealCurrent => {
-                if let Some(path) = self.state.current_path() {
-                    crate::reveal::reveal(vec![path]);
-                }
-            }
-            Action::RevealFiltered => {
-                let paths = self.state.visible_paths();
-                let msg = match paths.len() {
-                    0 => "Nenhum vídeo passa pelos filtros".to_string(),
-                    1 => "Abrindo a pasta com 1 vídeo selecionado".to_string(),
-                    n if crate::reveal::selects_many() => {
-                        format!("Abrindo a pasta com {n} vídeos selecionados")
-                    }
-                    n => format!(
-                        "Abrindo a pasta ({n} vídeos passam pelos filtros; o \
-                         gerenciador de arquivos não seleciona vários de uma vez)"
-                    ),
-                };
-                // O gerenciador de arquivos abre por cima: o aviso espera a volta
-                self.toast_until_interaction(ctx, msg);
-                crate::reveal::reveal(paths);
-            }
-            // A lista de atalhos abre por cima da janela aberta, sem fechá-la:
-            // é uma consulta no meio de outra coisa (ver `Panels::help`)
-            Action::ToggleHelpPanel => self.panels.help = !self.panels.help,
-            Action::ToggleSettingsPanel => {
-                self.panels.toggle(Win::Settings);
-            }
-            Action::ToggleProgress => {
-                self.settings.progresso = !self.settings.progresso;
-                self.save_settings(ctx);
-                let on = if self.settings.progresso {
-                    "ligada"
-                } else {
-                    "desligada"
-                };
-                self.toast(ctx, format!("Barra de progresso {on}"));
-            }
-            Action::PlaySeam => self.play_seam(ctx),
-            Action::TogglePurgePanel if !self.state.has_folder() => {
-                self.toast(
-                    ctx,
-                    "Abra uma pasta de vídeos primeiro (Ctrl+O)".to_string(),
-                );
-            }
-            Action::TogglePurgePanel => {
-                self.panels.toggle(Win::Purge);
-                self.panels.purge_plan = None;
-            }
-            Action::ChangeFolder if self.folder_pick.is_none() => {
-                // A janela do sistema bloqueia até ser fechada: roda em outra
-                // thread para o vídeo continuar
-                let (tx, rx) = mpsc::channel();
-                let start = self
-                    .state
-                    .has_folder()
-                    .then(|| self.state.video_dir().to_path_buf());
-                let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::folder::pick(start.as_deref()));
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                });
-                self.folder_pick = Some(rx);
-            }
-            Action::ToggleFilterPanel => {
-                self.panels.toggle(Win::Filters);
-            }
-            Action::ToggleFontPanel => {
-                self.panels.toggle(Win::Fonts);
-                self.panels.font_scroll = self.panels.is_open(Win::Fonts);
-                if self.panels.is_open(Win::Fonts) && self.catalog.is_none() {
-                    self.catalog = Some(LazyCatalog::start(ctx));
-                }
-            }
-            _ => {}
-        }
+        let env = Env {
+            in_seam: self.current.in_seam(),
+            copying: self.work.copying(),
+            picking_folder: self.folder_pick.is_some(),
+            has_catalog: self.catalog.is_some(),
+            selects_many: matches!(action, Action::RevealFiltered) && crate::reveal::selects_many(),
+        };
+        let effects = self.session.handle(action, &env);
+        self.apply(ctx, effects);
     }
 
-    /// Aviso rápido depois de uma ação do estado (estilo, tamanho, grade,
-    /// filtros...).
-    fn toast_after(&mut self, ctx: &egui::Context, action: Action) {
-        if matches!(action, Action::NextLyricsEffect | Action::PrevLyricsEffect) {
-            let label = self.state.style().effect_label();
-            self.toast(ctx, format!("Letra: {}", label));
-        }
-        if let Action::GridZoom(_) = action {
-            let (cols, rows) = self.state.grid();
-            self.toast(ctx, format!("Grade {}x{}", cols, rows));
-        }
-        if action == Action::ToggleFill {
-            let msg = if self.state.fill() {
-                "Vídeo preenchendo a tela (cortando o que sobra)"
-            } else {
-                "Vídeo no tamanho original (s preenche a tela)"
-            };
-            self.toast(ctx, msg.to_string());
-        }
-        if action == Action::ToggleLyrics {
-            let msg = if self.state.lyrics_hidden() {
-                "Letra escondida (l mostra)"
-            } else {
-                "Letra visível"
-            };
-            self.toast(ctx, msg.to_string());
-        }
-        if matches!(
-            action,
-            Action::ClearFilters
-                | Action::CycleRatingFilter
-                | Action::CycleKindFilter
-                | Action::SetRatingFilter(_)
-                | Action::SetKindFilter(_)
-                | Action::CycleLoopFilter
-                | Action::SetLoopFilter(_)
-                | Action::SetColorFilter(_)
-        ) {
-            let msg = self.state.filters().summary(self.state.position().1);
-            self.toast(ctx, msg);
-            self.repaint_all(ctx);
+    /// Faz o que a sessão pediu.
+    fn apply(&mut self, ctx: &egui::Context, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Toast(text) => self.toast(ctx, text),
+                Effect::StickyToast(text) => self.toast_until_interaction(ctx, text),
+                Effect::Repaint => ctx.request_repaint(),
+                Effect::RepaintAll => self.repaint_all(ctx),
+                Effect::SaveSettings => self.save_settings(ctx),
+                Effect::Reveal(paths) => crate::reveal::reveal(paths),
+                Effect::PickFolder(start) => {
+                    let (tx, rx) = mpsc::channel();
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::folder::pick(start.as_deref()));
+                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    });
+                    self.folder_pick = Some(rx);
+                }
+                Effect::StartCopy(kind, name) => {
+                    self.work
+                        .start_copy(kind, self.session.state.video_dir(), &name);
+                }
+                Effect::StartPurge(plan) => self.start_purge(plan),
+                Effect::PlaySeam => self.play_seam(ctx),
+                Effect::StopSeam => self.current.stop_seam(),
+                Effect::LoadFontCatalog => self.catalog = Some(LazyCatalog::start(ctx)),
+            }
         }
     }
 
     /// Onde as teclas valem agora (ver [`Panels::keys`]).
     fn keys(&self) -> view::Keys {
-        let behind = if self.state.in_gallery() {
+        let behind = if self.session.state.in_gallery() {
             view::Place::Gallery
         } else {
             view::Place::Video
         };
-        self.panels.keys(behind)
+        self.session.panels.keys(behind)
     }
 
     /// Janela hospedeira das janelas (fonte, texto, filtros, monitores,
@@ -485,7 +177,7 @@ impl Core {
     /// cheia, a projeção condutora. As outras projeções mostram cópias (ver
     /// `panels_role`); só a hospedeira consome os passos das setas.
     fn panels_host(&self) -> egui::ViewportId {
-        if self.projection.root_minimized {
+        if self.session.projection.root_minimized {
             self.driver_id()
         } else {
             egui::ViewportId::ROOT
@@ -500,7 +192,7 @@ impl Core {
     fn panels_role(&self, id: egui::ViewportId) -> Option<bool> {
         if id == self.panels_host() {
             Some(true)
-        } else if self.projection.ids().contains(&id) {
+        } else if self.session.projection.ids().contains(&id) {
             Some(false)
         } else {
             None
@@ -515,13 +207,13 @@ impl Core {
     fn draw_screen(&mut self, ui: &mut egui::Ui, scene: &view::Scene, show_errors: bool) {
         let ctx = ui.ctx().clone();
         // Na troca de vídeo, a tela toda continua no anterior até o novo abrir
-        let held = self.held_index(&ctx).map(|i| self.state.showing(i));
-        if self.panels.identify {
+        let held = self.held_index(&ctx).map(|i| self.session.state.showing(i));
+        if self.session.panels.identify {
             // Cada janela identifica a própria tela (também a principal
             // durante a projeção) e compara o vídeo com ela
             let mut info = self.video_info(false);
-            let (title, screen) = self.projection.identify(&ctx);
-            let sim = self.settings.simulated();
+            let (title, screen) = self.session.projection.identify(&ctx);
+            let sim = self.session.settings.simulated();
             info.simulated = sim;
             // Com a tela simulada, mostra ela (em amarelo), e o título diz qual
             // é o monitor de verdade
@@ -531,7 +223,7 @@ impl Core {
                 (Some(_), None) => format!("Tela simulada · {title}"),
                 (None, _) => title,
             };
-            let file = view::identify_file(held.as_ref().unwrap_or(&self.state));
+            let file = view::identify_file(held.as_ref().unwrap_or(&self.session.state));
             let file = file.as_ref().map(|(c, n)| (c.as_str(), n.as_str()));
             // Na projeção, dentro do retângulo da tela simulada, como o resto,
             // com o tamanho dele na tela, em pixels: o da tela simulada só no
@@ -556,17 +248,23 @@ impl Core {
             });
             return;
         }
-        let gallery = self.gallery.view(&self.state, self.settings.alerta_bitrate);
+        let gallery = self
+            .gallery
+            .view(&self.session.state, self.session.settings.alerta_bitrate);
         let mut info = self.video_info(gallery.is_some());
-        info.screen = self.projection.screen_for(&ctx);
-        info.simulated = self.settings.simulated();
-        info.simulated_exact = self.projection.active.then_some(self.simulated_exact);
+        info.screen = self.session.projection.screen_for(&ctx);
+        info.simulated = self.session.settings.simulated();
+        info.simulated_exact = self
+            .session
+            .projection
+            .active
+            .then_some(self.session.simulated_exact);
         let playback_error = self.player.as_ref().and_then(|p| p.last_error());
         let extra_error = if show_errors {
             self.player_error
                 .as_deref()
                 .or(playback_error.as_deref())
-                .or(self.projection.error.as_deref())
+                .or(self.session.projection.error.as_deref())
                 .or(self.font_error.as_deref())
         } else {
             None
@@ -582,7 +280,7 @@ impl Core {
         let mut clicked = in_frame(ui, frame.map(|(rect, _)| rect), |ui| {
             view::draw_main(
                 ui,
-                held.as_ref().unwrap_or(&self.state),
+                held.as_ref().unwrap_or(&self.session.state),
                 scene,
                 gallery.as_ref(),
                 peek,
@@ -593,12 +291,12 @@ impl Core {
         if let Some(primary) = self.panels_role(ctx.viewport_id()) {
             clicked.extend(self.draw_panels(&ctx, primary));
         }
-        if self.panels.menu != view::Menu::None {
+        if self.session.panels.menu != view::Menu::None {
             view::draw_menu(
                 &ctx,
-                &self.panels.menu,
-                self.slides.timer,
-                self.state.style().slide_interval_secs,
+                &self.session.panels.menu,
+                self.session.slides.timer,
+                self.session.state.style().slide_interval_secs,
             );
         }
         if let Some((text, since)) = &self.toast {
@@ -624,13 +322,13 @@ impl Core {
     /// `from_scratch`: todos os vídeos de novo (botão "Analisar tudo de novo").
     fn start_analysis(&mut self, from_scratch: bool) {
         // Sem pasta, o caminho vazio seria a pasta de onde o app foi aberto
-        if self.work.analyzing() || !self.state.has_folder() {
+        if self.work.analyzing() || !self.session.state.has_folder() {
             return;
         }
-        self.panels.prompt = false;
+        self.session.panels.prompt = false;
         self.analysis_error = None;
         self.work
-            .start_analysis(self.state.video_dir(), from_scratch);
+            .start_analysis(self.session.state.video_dir(), from_scratch);
     }
 
     /// Ao abrir a pasta ou quando a lista de vídeos muda: se há vídeos sem
@@ -640,12 +338,12 @@ impl Core {
             return;
         }
         self.analysis_check = false;
-        if self.state.unanalyzed_count() == 0 {
+        if self.session.state.unanalyzed_count() == 0 {
             return;
         }
-        match self.settings.analise_automatica {
+        match self.session.settings.analise_automatica {
             crate::settings::AutoAnalysis::Sempre => self.start_analysis(false),
-            crate::settings::AutoAnalysis::Perguntar => self.panels.prompt = true,
+            crate::settings::AutoAnalysis::Perguntar => self.session.panels.prompt = true,
             crate::settings::AutoAnalysis::Manual => {}
         }
     }
@@ -653,9 +351,11 @@ impl Core {
     /// O que terminou em segundo plano (veja [`Work::poll`]).
     fn poll_work(&mut self, ctx: &egui::Context) {
         let idle = self.player.as_ref().is_none_or(|p| p.idle());
-        let done = self
-            .work
-            .poll(self.state.video_dir(), self.state.video_names(), idle);
+        let done = self.work.poll(
+            self.session.state.video_dir(),
+            self.session.state.video_names(),
+            idle,
+        );
         for d in done {
             match d {
                 Done::Analysis { here, result } => self.analysis_done(ctx, here, result),
@@ -679,7 +379,7 @@ impl Core {
         added: usize,
         removed: usize,
     ) {
-        self.state.set_videos(names);
+        self.session.state.set_videos(names);
         self.forget_folder_reads();
         let mut parts = Vec::new();
         if added > 0 {
@@ -706,13 +406,14 @@ impl Core {
         match result {
             Ok(_) if !here => {}
             Ok((analysis, failed)) => {
-                self.state.set_analysis(analysis);
-                let groups = self.state.color_groups().len();
+                self.session.state.set_analysis(analysis);
+                let groups = self.session.state.color_groups().len();
                 let cuts = self
+                    .session
                     .state
                     .video_names()
                     .iter()
-                    .filter(|n| self.state.loop_cut(n).is_cut())
+                    .filter(|n| self.session.state.loop_cut(n).is_cut())
                     .count();
                 let mut msg = format!("Vídeos analisados: {} grupos de cor", groups);
                 if cuts > 0 {
@@ -739,35 +440,6 @@ impl Core {
             Err(e) => self.analysis_error = Some(e),
         }
         self.repaint_all(ctx);
-    }
-
-    /// Shift+C: começa a gravar a cópia mais leve do vídeo atual; Shift+S, a
-    /// cópia sem som.
-    fn start_compress(&mut self, ctx: &egui::Context, kind: crate::compress::Kind) {
-        use crate::compress::Kind;
-        let Some(name) = self.state.current_name().map(str::to_string) else {
-            return;
-        };
-        let dir = self.state.video_dir().to_path_buf();
-        let output = crate::compress::output_name(kind, &name);
-        let audio = self.state.sound(&name);
-        let msg = if let Some(doing) = self.work.copying() {
-            format!("Espere terminar: {doing}")
-        } else if crate::compress::is_output(kind, &name) {
-            match kind {
-                Kind::Compress => "Este vídeo já é uma cópia comprimida",
-                Kind::Mute => "Este vídeo já é uma cópia sem som",
-            }
-            .to_string()
-        } else if kind == Kind::Mute && audio == Some(false) {
-            "Este vídeo não tem som (ou só uma trilha muda)".to_string()
-        } else if dir.join(&output).exists() {
-            format!("Já existe {}", output)
-        } else {
-            self.work.start_copy(kind, &dir, &name);
-            format!("{} → {}", kind.doing(&name), output)
-        };
-        self.toast(ctx, msg);
     }
 
     /// Terminada a cópia: ela herda as marcações do original, a pasta é
@@ -802,7 +474,7 @@ impl Core {
             self.toast(ctx, msg);
             return;
         }
-        let saved = self.state.copy_mark(source, output);
+        let saved = self.session.state.copy_mark(source, output);
         // A cópia pode estar escondida pelo filtro de cor (ainda sem
         // análise): aí fica no original
         self.reload_folder(ctx, &[output, source]);
@@ -823,8 +495,9 @@ impl Core {
             player.stop();
         }
         self.gallery.release();
-        let current = self.state.current_name().map(str::to_string);
-        self.work.start_purge(self.state.video_dir(), plan, current);
+        let current = self.session.state.current_name().map(str::to_string);
+        self.work
+            .start_purge(self.session.state.video_dir(), plan, current);
     }
 
     /// Os excluídos foram para a lixeira: tira as marcações deles e
@@ -839,7 +512,7 @@ impl Core {
         } = purged;
         // Aqui, e não na thread: as marcações feitas enquanto ela rodava
         // também valem
-        let forgotten = self.state.forget_marks(&dir, &plan.gone(&failures));
+        let forgotten = self.session.state.forget_marks(&dir, &plan.gone(&failures));
         let msg = match (forgotten, failures.first()) {
             (Err(e), _) => e,
             (Ok(()), None) => format!("{} vídeo(s) foram para a lixeira", plan.to_delete.len()),
@@ -865,13 +538,13 @@ impl Core {
     /// mesmos filtros, no primeiro de `prefer` que passar por eles (ver
     /// [`AppState::reopen`]).
     fn reload_folder(&mut self, ctx: &egui::Context, prefer: &[&str]) {
-        if let Err(e) = self.state.reopen(prefer) {
+        if let Err(e) = self.session.state.reopen(prefer) {
             self.toast(ctx, e);
             return;
         }
         self.forget_folder_reads();
         self.current.reload();
-        self.panels.prompt = false;
+        self.session.panels.prompt = false;
     }
 
     /// A pasta foi lida de novo (outra, a mesma depois de gravar ou apagar,
@@ -879,7 +552,7 @@ impl Core {
     /// a janela de apagar, e vê se há o que analisar.
     fn forget_folder_reads(&mut self) {
         self.gallery.forget();
-        self.panels.purge_plan = None;
+        self.session.panels.purge_plan = None;
         self.analysis_check = true;
     }
 
@@ -893,43 +566,44 @@ impl Core {
         }
         // Fica falso se a janela aberta for fechada neste quadro
         let mut open = true;
-        if self.panels.is_open(Win::Monitors) {
+        if self.session.panels.is_open(Win::Monitors) {
             let simulated = view::SimulatedScreen {
-                on: self.settings.simular_tela,
-                size: self.settings.resolucao_simulada,
-                exact: self.simulated_exact,
+                on: self.session.settings.simular_tela,
+                size: self.session.settings.resolucao_simulada,
+                exact: self.session.simulated_exact,
             };
             clicked.extend(view::draw_monitor_panel(
                 ctx,
                 &mut open,
-                &self.projection.monitors,
-                self.projection.monitor_error.as_deref(),
-                &self.projection.selected,
-                self.projection.active,
+                &self.session.projection.monitors,
+                self.session.projection.monitor_error.as_deref(),
+                &self.session.projection.selected,
+                self.session.projection.active,
                 simulated,
             ));
         }
-        if self.panels.is_open(Win::Text) {
-            let (_, index, total) = self.slides.current(ctx, self.state.style());
+        if self.session.panels.is_open(Win::Text) {
+            let (_, index, total) = self.session.slides.current(ctx, self.session.state.style());
             let draft = self
+                .session
                 .panels
                 .text_draft
-                .get_or_insert_with(|| self.state.style().text.clone());
+                .get_or_insert_with(|| self.session.state.style().text.clone());
             let event = view::draw_text_panel(
                 ctx,
                 &mut open,
                 draft,
-                primary && std::mem::take(&mut self.panels.focus_text),
+                primary && std::mem::take(&mut self.session.panels.focus_text),
                 (index, total),
                 primary,
             );
             match event {
                 Some(view::TextPanelEvent::Save) => {
-                    let mut style = self.state.style().clone();
+                    let mut style = self.session.state.style().clone();
                     style.text = draft.clone();
-                    self.state.set_style(style);
+                    self.session.state.set_style(style);
                     open = false;
-                    self.panels.text_draft = None;
+                    self.session.panels.text_draft = None;
                     self.toast(ctx, "Letra salva".to_string());
                     self.repaint_all(ctx);
                 }
@@ -937,18 +611,24 @@ impl Core {
                 None => {}
             }
         }
-        if self.panels.is_open(Win::Fonts) {
+        if self.session.panels.is_open(Win::Fonts) {
             let catalog = self.catalog.as_ref().and_then(|c| c.get());
             let scroll = if primary {
-                let scroll = self.panels.font_scroll && catalog.is_some();
+                let scroll = self.session.panels.font_scroll && catalog.is_some();
                 if scroll {
-                    self.panels.font_scroll = false;
+                    self.session.panels.font_scroll = false;
                 }
                 scroll
             } else {
                 // A cópia rola a lista quando a fonte muda (ou ao aparecer)
                 let seen = egui::Id::unique(("fonte_vista", ctx.viewport_id()));
-                let font = self.state.style().font.as_ref().map(|f| f.family.clone());
+                let font = self
+                    .session
+                    .state
+                    .style()
+                    .font
+                    .as_ref()
+                    .map(|f| f.family.clone());
                 let changed = ctx.data_mut(|d| {
                     let last = d.get_temp::<Option<String>>(seen);
                     d.insert_temp(seen, font.clone());
@@ -960,40 +640,44 @@ impl Core {
                 ctx,
                 &mut open,
                 catalog,
-                &mut self.panels.font_ui,
-                self.state.style(),
+                &mut self.session.panels.font_ui,
+                self.session.state.style(),
                 scroll,
             );
             if let Some(style) = changed {
-                self.state.set_style(style);
+                self.session.state.set_style(style);
                 self.repaint_all(ctx);
             }
         }
-        if self.panels.is_open(Win::Filters) {
+        if self.session.panels.is_open(Win::Filters) {
             let analyzing = self.work.analysis_progress();
-            let event = view::draw_filter_panel(ctx, &mut open, &self.state, analyzing);
+            let event = view::draw_filter_panel(ctx, &mut open, &self.session.state, analyzing);
             clicked.extend(event);
         }
-        if self.panels.is_open(Win::Purge) {
-            let (dir, curation) = (self.state.video_dir(), self.state.curation());
+        if self.session.panels.is_open(Win::Purge) {
+            let (dir, curation) = (
+                self.session.state.video_dir(),
+                self.session.state.curation(),
+            );
             let plan = self
+                .session
                 .panels
                 .purge_plan
                 .get_or_insert_with(|| crate::curation::plan_purge(dir, curation));
             clicked.extend(view::draw_purge_panel(ctx, &mut open, plan));
         }
-        if self.panels.is_open(Win::Settings) {
+        if self.session.panels.is_open(Win::Settings) {
             let status = view::AnalysisStatus {
                 running: self.work.analysis_progress(),
-                pending: self.state.unanalyzed_count(),
-                total: self.state.video_names().len(),
+                pending: self.session.state.unanalyzed_count(),
+                total: self.session.state.video_names().len(),
                 error: self.analysis_error.as_deref(),
             };
             let event = view::draw_settings_panel(
                 ctx,
                 &mut open,
-                &mut self.panels.settings_tab,
-                &self.settings,
+                &mut self.session.panels.settings_tab,
+                &self.session.settings,
                 &status,
             );
             match event {
@@ -1002,7 +686,7 @@ impl Core {
                         player.set_decoding(settings.decodificacao);
                         player.set_smooth(settings.suavizacao);
                     }
-                    self.settings = settings;
+                    self.session.settings = settings;
                     self.save_settings(ctx);
                     self.repaint_all(ctx);
                 }
@@ -1012,22 +696,22 @@ impl Core {
             }
         }
         if !open {
-            self.panels.open = None;
+            self.session.panels.open = None;
             self.sync_text_draft(ctx);
         }
-        if self.panels.prompt {
-            match view::draw_analysis_prompt(ctx, self.state.unanalyzed_count()) {
+        if self.session.panels.prompt {
+            match view::draw_analysis_prompt(ctx, self.session.state.unanalyzed_count()) {
                 Some(true) => {
-                    self.panels.prompt = false;
+                    self.session.panels.prompt = false;
                     self.start_analysis(false);
                 }
-                Some(false) => self.panels.prompt = false,
+                Some(false) => self.session.panels.prompt = false,
                 None => {}
             }
         }
         // Por último, para ficar por cima da janela que estiver aberta
-        if self.panels.help {
-            view::draw_help_panel(ctx, &mut self.panels.help);
+        if self.session.panels.help {
+            view::draw_help_panel(ctx, &mut self.session.panels.help);
         }
         if primary {
             view::focus_clicked_control(ctx);
@@ -1054,23 +738,23 @@ impl Core {
 
     /// Troca a pasta dos vídeos (ver [`AppState::open_folder`]).
     fn open_folder(&mut self, ctx: &egui::Context, dir: PathBuf) {
-        if let Err(e) = self.state.open_folder(dir.clone()) {
+        if let Err(e) = self.session.state.open_folder(dir.clone()) {
             self.toast(ctx, e);
             return;
         }
         self.forget_folder_reads();
         self.current.reload();
         self.work.restart_watch();
-        self.panels.prompt = false;
+        self.session.panels.prompt = false;
         crate::folder::remember(&dir);
         let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
-        let (_, total) = self.state.position();
+        let (_, total) = self.session.state.position();
         self.toast(ctx, format!("Pasta: {} ({} vídeos)", name, total));
     }
 
     /// Carrega no egui a fonte da letra quando ela muda.
     fn sync_fonts(&mut self, ctx: &egui::Context) {
-        let font = &self.state.style().font;
+        let font = &self.session.state.style().font;
         if *font != self.applied_font {
             self.font_error = view::setup_fonts(ctx, font.as_ref()).err();
             self.applied_font = font.clone();
@@ -1081,7 +765,7 @@ impl Core {
     fn repaint_all(&self, ctx: &egui::Context) {
         ctx.request_repaint();
         ctx.request_repaint_of(egui::ViewportId::ROOT);
-        for p in self.projection.ids() {
+        for p in self.session.projection.ids() {
             ctx.request_repaint_of(p);
         }
     }
@@ -1089,7 +773,7 @@ impl Core {
     /// Grava as configurações (uma mudança feita por tecla ou nas janelas);
     /// se não der, avisa e segue com elas na memória.
     fn save_settings(&mut self, ctx: &egui::Context) {
-        if let Err(e) = crate::settings::save(&self.settings) {
+        if let Err(e) = crate::settings::save(&self.session.settings) {
             self.toast(ctx, format!("Não deu para gravar as configurações: {e}"));
         }
     }
@@ -1102,28 +786,27 @@ impl Core {
         ctx: &egui::Context,
         area: egui::Rect,
     ) -> Option<(egui::Rect, (i32, i32))> {
-        let sim = self.settings.simulated()?;
+        let sim = self.session.settings.simulated()?;
         if ctx.viewport_id() == egui::ViewportId::ROOT {
             return None;
         }
-        let frame = view::simulated_frame(area, sim, ctx.pixels_per_point(), self.simulated_exact);
+        let frame = view::simulated_frame(
+            area,
+            sim,
+            ctx.pixels_per_point(),
+            self.session.simulated_exact,
+        );
         Some((frame, sim))
-    }
-
-    /// Abre, troca ou fecha o menu de teclas (aparece em todas as janelas).
-    fn set_menu(&mut self, ctx: &egui::Context, menu: view::Menu) {
-        self.panels.menu = menu;
-        self.repaint_all(ctx);
     }
 
     /// A janela de texto foi fechada sem Ctrl+S (Esc, X, outra janela
     /// aberta): descarta o rascunho, avisando se havia alteração.
     fn sync_text_draft(&mut self, ctx: &egui::Context) {
-        if self.panels.is_open(Win::Text) {
+        if self.session.panels.is_open(Win::Text) {
             return;
         }
-        if let Some(draft) = self.panels.text_draft.take() {
-            if draft != self.state.style().text {
+        if let Some(draft) = self.session.panels.text_draft.take() {
+            if draft != self.session.state.style().text {
                 self.toast(ctx, "Alteração da letra descartada".to_string());
             }
         }
@@ -1191,7 +874,9 @@ impl Core {
     /// mpv abrir o novo (veja [`Current::held`]). None: mostrar o atual.
     fn held_index(&mut self, ctx: &egui::Context) -> Option<usize> {
         let player = self.player.as_ref().map(|p| p as &dyn current::Playback);
-        let (i, left) = self.current.held(player, &self.state, Instant::now())?;
+        let (i, left) = self
+            .current
+            .held(player, &self.session.state, Instant::now())?;
         ctx.request_repaint_after(left);
         Some(i)
     }
@@ -1206,7 +891,7 @@ impl Core {
                 }
             }
         }
-        let path = self.state.current_path();
+        let path = self.session.state.current_path();
         if self.file_size.as_ref().map(|(p, _)| p) != path.as_ref() {
             self.file_size = path.map(|p| {
                 let bytes = std::fs::metadata(&p).ok().map(|m| m.len());
@@ -1215,15 +900,21 @@ impl Core {
         }
         let bytes = self.file_size.as_ref().and_then(|(_, b)| *b);
         let loop_cut = self
+            .session
             .state
             .current_name()
-            .and_then(|n| self.state.loop_cut(n).ratio());
-        let audio = self.state.current_name().and_then(|n| self.state.sound(n));
+            .and_then(|n| self.session.state.loop_cut(n).ratio());
+        let audio = self
+            .session
+            .state
+            .current_name()
+            .and_then(|n| self.session.state.sound(n));
         let player = self.player.as_ref().filter(|_| !in_gallery);
         let probe = match player {
             Some(p) => p.measures(),
             // Na galeria, as medidas do ffprobe
             None => self
+                .session
                 .state
                 .current_name()
                 .and_then(|n| self.gallery.probe(n))
@@ -1234,7 +925,7 @@ impl Core {
         let info = VideoInfo {
             loop_cut,
             audio,
-            ..VideoInfo::measured(probe, bytes, self.settings.alerta_bitrate)
+            ..VideoInfo::measured(probe, bytes, self.session.settings.alerta_bitrate)
         };
         if player.is_some() {
             self.shown_info = Some(info);
@@ -1247,16 +938,13 @@ impl Core {
         if let Some(player) = self.player.as_mut() {
             let purging = self.work.purging();
             self.current
-                .sync(player, &self.state, purging, Instant::now());
+                .sync(player, &self.session.state, purging, Instant::now());
         }
     }
 
     /// j: toca a emenda do loop (o fim e o começo do vídeo) e para. Apertado
     /// de novo, toca outra vez.
     fn play_seam(&mut self, ctx: &egui::Context) {
-        if self.state.in_gallery() {
-            return;
-        }
         let Some(player) = self.player.as_mut() else {
             return;
         };
@@ -1267,11 +955,11 @@ impl Core {
 
     /// A barra fina embaixo do vídeo (veja [`Current::progress`]).
     fn progress(&self) -> Option<view::Progress> {
-        if self.state.in_gallery() {
+        if self.session.state.in_gallery() {
             return None;
         }
         self.current
-            .progress(self.player.as_ref()?, self.settings.progresso)
+            .progress(self.player.as_ref()?, self.session.settings.progresso)
     }
 
     /// Trabalho de cada quadro de uma janela: aplica as ações, mantém o player
@@ -1290,13 +978,13 @@ impl Core {
         self.sync_peek(ctx);
         self.poll_folder_pick(ctx);
         self.poll_work(ctx);
-        if !self.panels.is_open(Win::Fonts) {
-            self.panels.font_ui.sample = false;
-        } else if self.panels.font_ui.only_favorites {
+        if !self.session.panels.is_open(Win::Fonts) {
+            self.session.panels.font_ui.sample = false;
+        } else if self.session.panels.font_ui.only_favorites {
             // Comparando as preferidas: todas no mesmo tamanho
-            let mut style = self.state.style().clone();
+            let mut style = self.session.state.style().clone();
             if style.size_favorites_like_current() {
-                self.state.set_style(style);
+                self.session.state.set_style(style);
                 self.repaint_all(ctx);
             }
         }
@@ -1305,11 +993,11 @@ impl Core {
         if let Some(player) = self.player.as_mut() {
             self.current.poll_seam(player, Instant::now());
         }
-        self.slides.suspend(self.current.in_seam());
+        self.session.slides.suspend(self.current.in_seam());
         self.sync_player();
         let driver = ctx.viewport_id() == self.driver_id();
         self.gallery
-            .sync(ctx, &self.state, self.work.purging(), driver);
+            .sync(ctx, &self.session.state, self.work.purging(), driver);
 
         let driver = self.driver_id();
         *self.driver.lock().unwrap() = driver;
@@ -1335,13 +1023,23 @@ impl Core {
 
         if is_driver {
             // As outras janelas de projeção mostram o quadro recém-desenhado
-            for id in self.projection.ids().into_iter().filter(|id| *id != driver) {
+            for id in self
+                .session
+                .projection
+                .ids()
+                .into_iter()
+                .filter(|id| *id != driver)
+            {
                 ctx.request_repaint_of(id);
             }
         }
-        let mut scene = Scene::from_state(&self.state, video);
-        scene.text = self.slides.current(ctx, self.state.style()).0;
-        if self.panels.is_open(Win::Fonts) && self.panels.font_ui.sample {
+        let mut scene = Scene::from_state(&self.session.state, video);
+        scene.text = self
+            .session
+            .slides
+            .current(ctx, self.session.state.style())
+            .0;
+        if self.session.panels.is_open(Win::Fonts) && self.session.panels.font_ui.sample {
             scene.text = view::FONT_SAMPLE.to_string();
             scene.show_lyrics = true;
         }
@@ -1410,22 +1108,26 @@ impl CuratorApp {
         let selected = monitors::default_selection(&monitors);
 
         let core = Core {
-            state,
+            session: Session {
+                state,
+                settings,
+                panels: Panels::default(),
+                slides: Slides::new(),
+                projection: Projection {
+                    monitors,
+                    monitor_error,
+                    selected,
+                    active: false,
+                    error: None,
+                    root_minimized: false,
+                    refits: Default::default(),
+                },
+                simulated_exact: false,
+            },
             player,
             player_error,
             current: Current::new(Instant::now()),
             driver,
-            projection: Projection {
-                monitors,
-                monitor_error,
-                selected,
-                active: false,
-                error: None,
-                root_minimized: false,
-                refits: Default::default(),
-            },
-            panels: Panels::default(),
-            slides: Slides::new(),
             gallery: GalleryRuntime::default(),
             catalog: None,
             applied_font,
@@ -1443,11 +1145,9 @@ impl CuratorApp {
             analysis_check: true,
             folder_pick: None,
             peek: None,
-            simulated_exact: false,
             always_peek: std::env::var("VIDEO_CURATOR_PEEK").is_ok_and(|v| v == "1"),
             file_size: None,
             shown_info: None,
-            settings,
         };
         CuratorApp {
             core: Arc::new(CoreCell(Mutex::new(core))),
@@ -1455,7 +1155,12 @@ impl CuratorApp {
     }
 
     fn show_projections(&self, ctx: &egui::Context, core: &Core) {
-        for m in core.projection.chosen().filter(|_| core.projection.active) {
+        for m in core
+            .session
+            .projection
+            .chosen()
+            .filter(|_| core.session.projection.active)
+        {
             let id = projection_id(m);
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("Projeção — {}", m.name))
@@ -1489,7 +1194,7 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     let ctx = ui.ctx().clone();
     let (keys, menu) = {
         let core = cell.lock();
-        (core.keys(), core.panels.menu.clone())
+        (core.keys(), core.session.panels.menu.clone())
     };
     let actions = view::input_actions(&ctx, keys, &menu);
     if ctx.input(|i| i.viewport().close_requested()) {
@@ -1504,7 +1209,7 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     let mut core = cell.lock();
     let core = &mut *core;
     let scene = core.tick(&ctx, actions, None);
-    core.projection.keep_on_monitor(&ctx);
+    core.session.projection.keep_on_monitor(&ctx);
     if ctx.viewport_id() == core.driver_id() {
         // A janela condutora da projeção redesenha a cada vsync do projetor: é o
         // ritmo que a suavização do mpv (display-resample) espera, e não depende
@@ -1516,10 +1221,10 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     // projeção segue o modo do H, com barra, marcações e borda de excluído.
     // O mouse só some sobre o vídeo: na galeria ele escolhe os quadrinhos, e
     // nas janelas (também a pergunta da análise e as boas-vindas), os botões.
-    if core.state.display_mode() == DisplayMode::VideoOnly
-        && core.state.has_folder()
+    if core.session.state.display_mode() == DisplayMode::VideoOnly
+        && core.session.state.has_folder()
         && core.keys().window.is_none()
-        && !core.state.in_gallery()
+        && !core.session.state.in_gallery()
     {
         ctx.set_cursor_icon(egui::CursorIcon::None);
     }
@@ -1550,22 +1255,22 @@ impl eframe::App for CuratorApp {
     /// escondida (minimizada ou coberta), quando o eframe não chama o `ui`.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut core = self.core.lock();
-        if !core.projection.active {
+        if !core.session.projection.active {
             // A próxima projeção recomeça as tentativas de acertar o tamanho
-            core.projection.refits.clear();
+            core.session.projection.refits.clear();
         }
         // Coberta pela projeção, a janela principal não aparece, e o compositor
         // segura a troca de buffers dela (com vsync) por até ~1s, travando a
         // projeção junto (as janelas são desenhadas na mesma thread). Por isso
         // ela é minimizada enquanto a projeção a cobre, e restaurada depois.
-        if !core.projection.root_minimized && core.projection.covers_root(ctx) {
-            core.projection.root_minimized = true;
+        if !core.session.projection.root_minimized && core.session.projection.covers_root(ctx) {
+            core.session.projection.root_minimized = true;
             ctx.send_viewport_cmd_to(
                 egui::ViewportId::ROOT,
                 egui::ViewportCommand::Minimized(true),
             );
-        } else if core.projection.root_minimized && !core.projection.active {
-            core.projection.root_minimized = false;
+        } else if core.session.projection.root_minimized && !core.session.projection.active {
+            core.session.projection.root_minimized = false;
             ctx.send_viewport_cmd_to(
                 egui::ViewportId::ROOT,
                 egui::ViewportCommand::Minimized(false),
@@ -1580,7 +1285,7 @@ impl eframe::App for CuratorApp {
         let mut core = cell.lock();
 
         core.dismiss_sticky_toast(&ctx);
-        let actions = view::input_actions(&ctx, core.keys(), &core.panels.menu);
+        let actions = view::input_actions(&ctx, core.keys(), &core.session.panels.menu);
         let scene = core.tick(&ctx, actions, Some(frame));
 
         let core = &mut *core;
@@ -1594,10 +1299,10 @@ impl eframe::App for CuratorApp {
             }
         }
 
-        if core.projection.active {
+        if core.session.projection.active {
             // Prévia: a projeção é que conduz o vídeo
             ctx.request_repaint_after(PREVIEW_INTERVAL);
-        } else if core.state.in_gallery() {
+        } else if core.session.state.in_gallery() {
             // Os quadrinhos chegam sem aviso: redesenha a cada vsync
             ctx.request_repaint();
         }
@@ -1608,11 +1313,6 @@ impl eframe::App for CuratorApp {
         // Libera o mpv e os recursos GL enquanto o contexto ainda está ativo.
         self.core.lock().player = None;
     }
-}
-
-/// Segundos para os avisos: "5 s", "2,5 s".
-fn secs_label(secs: f64) -> String {
-    format!("{} s", fmt_number(secs))
 }
 
 #[cfg(test)]

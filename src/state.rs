@@ -665,6 +665,11 @@ impl AppState {
             .collect()
     }
 
+    /// A pasta aberta já tem um arquivo com este nome (vídeo ou não).
+    pub fn has_file(&self, name: &str) -> bool {
+        self.has_folder() && self.store.exists(&self.video_dir, name)
+    }
+
     pub fn current_path(&self) -> Option<PathBuf> {
         self.current_name().map(|n| self.video_dir.join(n))
     }
@@ -819,8 +824,10 @@ impl AppState {
         self.set_mark(to, mark)
     }
 
-    /// Aplica as ações de negócio. Retorna `false` para ações que não são
-    /// tratadas aqui (projeção, painel de monitores), que ficam com a UI.
+    /// Aplica as ações de negócio. Retorna `false` para as que não são
+    /// tratadas aqui (janelas, projeção, slides), que ficam com a sessão
+    /// (`app::session`). A lista delas é explícita, para o compilador cobrar
+    /// um dono de cada ação nova.
     pub fn apply(&mut self, action: Action) -> bool {
         match action {
             Action::Next => self.next(),
