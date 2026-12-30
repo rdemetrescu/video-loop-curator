@@ -226,7 +226,8 @@ pub fn plan_purge(video_dir: &Path, c: &Curation) -> PurgePlan {
 
 /// Apaga os vídeos do plano com `remove` (de vez ou para a lixeira) e as
 /// prévias da galeria que ficaram sem vídeo. Devolve as falhas (vídeo, erro).
-/// Não mexe nas marcações: isso é com [`forget_purged`].
+/// Não mexe nas marcações: isso é com [`forget_marks`] (ou, no app, com
+/// `AppState::forget_marks`).
 pub fn delete_videos(
     video_dir: &Path,
     plan: &PurgePlan,
@@ -241,22 +242,27 @@ pub fn delete_videos(
     failures
 }
 
-/// Depois de [`delete_videos`]: tira do JSON as entradas dos apagados e as
-/// órfãs, e grava. Lê o arquivo de novo, para valerem também as marcações
-/// feitas enquanto os vídeos eram apagados.
-pub fn forget_purged(
-    video_dir: &Path,
-    plan: &PurgePlan,
-    failures: &Failures,
-) -> Result<(), String> {
-    let mut c = load_curation(video_dir)?;
-    for n in &plan.orphans {
-        c.videos.remove(n);
+impl PurgePlan {
+    /// Os vídeos que saem das marcações depois de [`delete_videos`]: os
+    /// apagados (menos os que falharam) e as entradas órfãs.
+    pub fn gone(&self, failures: &Failures) -> Vec<String> {
+        let deleted = self
+            .to_delete
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| !failures.iter().any(|(f, _)| f == *n));
+        self.orphans.iter().chain(deleted).cloned().collect()
     }
-    for (n, _) in &plan.to_delete {
-        if !failures.iter().any(|(f, _)| f == n) {
-            c.videos.remove(n);
-        }
+}
+
+/// Tira `names` das marcações gravadas em `video_dir`. Lê o arquivo de
+/// novo, para valerem as marcações feitas enquanto os vídeos eram apagados.
+/// No app, só numa pasta que não é mais a aberta: a aberta passa pelo
+/// `AppState`.
+pub fn forget_marks(video_dir: &Path, names: &[String]) -> Result<(), String> {
+    let mut c = load_curation(video_dir)?;
+    for n in names {
+        c.videos.remove(n);
     }
     save_curation(video_dir, &c).map_err(|e| format!("Falha ao salvar {}: {}", CURATION_FILE, e))
 }
@@ -308,7 +314,7 @@ pub fn run_purge(video_dir: &Path, c: Curation, yes: bool) -> i32 {
     let failures = delete_videos(video_dir, &plan, |p| {
         fs::remove_file(p).map_err(|e| e.to_string())
     });
-    if let Err(e) = forget_purged(video_dir, &plan, &failures) {
+    if let Err(e) = forget_marks(video_dir, &plan.gone(&failures)) {
         eprintln!("⚠️  {}", e);
         return 1;
     }
@@ -387,7 +393,7 @@ mod tests {
         )
         .unwrap();
         save_curation(&dir, &c).unwrap();
-        forget_purged(&dir, &plan, &failures).unwrap();
+        forget_marks(&dir, &plan.gone(&failures)).unwrap();
         assert_eq!(failures, [("trava.mp4".to_string(), "em uso".to_string())]);
         assert!(!dir.join("sai.mp4").exists());
         assert!(dir.join("trava.mp4").exists());

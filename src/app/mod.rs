@@ -11,10 +11,12 @@
 mod panels;
 mod projection;
 mod slides;
+mod work;
 
 use panels::Panels;
 use projection::{projection_id, Projection};
 use slides::{Slides, SLIDE_INTERVAL};
+use work::{Copied, Done, Purged, Work};
 
 use crate::fonts::LazyCatalog;
 use crate::monitors;
@@ -71,16 +73,15 @@ struct Core {
     /// O aviso atual fica até a próxima tecla, clique ou rolagem (ver
     /// [`Core::toast_until_interaction`]), em vez de sumir sozinho.
     toast_sticky: bool,
-    /// Análise dos vídeos rodando e o último erro dela.
-    analysis_job: Option<crate::colors::AnalysisJob>,
+    /// Análise, cópias, lixeira e a vigia da pasta, em segundo plano.
+    work: Work,
+    /// O último erro da análise dos vídeos.
     analysis_error: Option<String>,
     /// Ver se há vídeos sem análise (ao abrir a pasta ou quando a lista
     /// muda) e, conforme as configurações, analisar ou perguntar.
     analysis_check: bool,
     /// Perguntando se analisa os vídeos novos (modo "perguntar antes").
     analysis_prompt: bool,
-    /// Vigia a pasta para ver vídeos copiados ou apagados com o app aberto.
-    watch: Option<crate::watch::FolderWatch>,
     /// Janela de escolher pasta aberta (Ctrl+O): a resposta chega por aqui.
     folder_pick: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Shift segurado na janela com o foco (e qual é ela): todas as janelas
@@ -107,25 +108,8 @@ struct Core {
     shown_info: Option<VideoInfo>,
     /// Configurações do app (Ctrl+,), gravadas na pasta de configuração.
     settings: crate::settings::Settings,
-    /// Cópia mais leve sendo gravada (Shift+C).
-    compress: Option<crate::compress::CompressJob>,
     /// Modo emenda (j) e quando o j foi apertado.
     seam: Option<(crate::seam::Seam, Instant)>,
-    /// Excluídos indo para a lixeira (Shift+X, confirmado).
-    purging: Option<Purging>,
-}
-
-/// Os excluídos indo para a lixeira. Primeiro o mpv fecha o vídeo atual (no
-/// Windows, um arquivo aberto não vai para a lixeira); depois a lixeira roda
-/// numa thread, para a tela não parar.
-struct Purging {
-    dir: PathBuf,
-    plan: crate::curation::PurgePlan,
-    /// O vídeo atual de quando começou, para continuar nele depois.
-    current: Option<String>,
-    /// A thread da lixeira, depois que o mpv fechou o arquivo. Entrega as
-    /// falhas (vídeo, erro).
-    job: Option<crate::jobs::Job<Option<crate::jobs::Failures>>>,
 }
 
 /// A galeria em funcionamento: os quadrinhos tocando e a geração de prévias.
@@ -664,23 +648,7 @@ impl Core {
             }
         }
         if show_errors {
-            let mut status = Vec::new();
-            if let Some(job) = &self.compress {
-                status.push(format!(
-                    "{} … {:.0}%",
-                    job.kind.doing(&job.source),
-                    job.progress() * 100.0
-                ));
-            }
-            if let Some(p) = &self.purging {
-                status.push(format!(
-                    "Mandando {} vídeo(s) para a lixeira…",
-                    p.plan.to_delete.len()
-                ));
-            }
-            if let Some((done, total)) = self.analysis_job.as_ref().map(|j| j.progress()) {
-                status.push(format!("Analisando os vídeos… {done} de {total}"));
-            }
+            let status = self.work.status();
             if !status.is_empty() {
                 view::draw_status(&ctx, &status.join("\n"));
             }
@@ -694,30 +662,22 @@ impl Core {
         }
     }
 
-    fn start_analysis(&mut self, ctx: &egui::Context) {
-        self.start_analysis_of(ctx, false);
-    }
-
     /// `from_scratch`: todos os vídeos de novo (botão "Analisar tudo de novo").
-    fn start_analysis_of(&mut self, ctx: &egui::Context, from_scratch: bool) {
+    fn start_analysis(&mut self, from_scratch: bool) {
         // Sem pasta, o caminho vazio seria a pasta de onde o app foi aberto
-        if self.analysis_job.is_some() || !self.state.has_folder() {
+        if self.work.analyzing() || !self.state.has_folder() {
             return;
         }
         self.analysis_prompt = false;
         self.analysis_error = None;
-        let ctx = ctx.clone();
-        self.analysis_job = Some(crate::colors::AnalysisJob::start(
-            self.state.video_dir().to_path_buf(),
-            from_scratch,
-            move || ctx.request_repaint_of(egui::ViewportId::ROOT),
-        ));
+        self.work
+            .start_analysis(self.state.video_dir(), from_scratch);
     }
 
     /// Ao abrir a pasta ou quando a lista de vídeos muda: se há vídeos sem
     /// análise, analisa ou pergunta, conforme as configurações.
-    fn check_analysis(&mut self, ctx: &egui::Context) {
-        if !self.analysis_check || self.analysis_job.is_some() {
+    fn check_analysis(&mut self) {
+        if !self.analysis_check || self.work.analyzing() {
             return;
         }
         self.analysis_check = false;
@@ -725,37 +685,41 @@ impl Core {
             return;
         }
         match self.settings.analise_automatica {
-            crate::settings::AutoAnalysis::Sempre => self.start_analysis(ctx),
+            crate::settings::AutoAnalysis::Sempre => self.start_analysis(false),
             crate::settings::AutoAnalysis::Perguntar => self.analysis_prompt = true,
             crate::settings::AutoAnalysis::Manual => {}
         }
     }
 
+    /// O que terminou em segundo plano (veja [`Work::poll`]).
+    fn poll_work(&mut self, ctx: &egui::Context) {
+        let idle = self.player.as_ref().is_none_or(|p| p.idle());
+        let done = self
+            .work
+            .poll(self.state.video_dir(), self.state.video_names(), idle);
+        for d in done {
+            match d {
+                Done::Analysis { here, result } => self.analysis_done(ctx, here, result),
+                Done::Changed {
+                    names,
+                    added,
+                    removed,
+                } => self.folder_changed(ctx, names, added, removed),
+                Done::Copy(copied) => self.copy_done(ctx, copied),
+                Done::Purge(purged) => self.purge_done(ctx, purged),
+            }
+        }
+    }
+
     /// Vídeos copiados ou apagados na pasta com o app aberto: atualiza a
     /// lista (e a galeria) e vê se há o que analisar.
-    fn poll_watch(&mut self, ctx: &egui::Context) {
-        if !self.state.has_folder() {
-            return;
-        }
-        let dir = self.state.video_dir().to_path_buf();
-        if self.watch.as_ref().is_none_or(|w| w.dir != dir) {
-            let ctx = ctx.clone();
-            self.watch = Some(crate::watch::FolderWatch::start(
-                &dir,
-                self.state.video_names(),
-                move || ctx.request_repaint_of(egui::ViewportId::ROOT),
-            ));
-            return;
-        }
-        let Some(names) = self.watch.as_ref().and_then(|w| w.take_changed()) else {
-            return;
-        };
-        let before = self.state.video_names().len();
-        let added = names
-            .iter()
-            .filter(|n| !self.state.video_names().contains(n))
-            .count();
-        let removed = before + added - names.len();
+    fn folder_changed(
+        &mut self,
+        ctx: &egui::Context,
+        names: Vec<String>,
+        added: usize,
+        removed: usize,
+    ) {
         self.state.set_videos(names);
         self.forget_folder_reads();
         self.analysis_check = true;
@@ -772,20 +736,17 @@ impl Core {
         self.repaint_all(ctx);
     }
 
-    /// Recebe o resultado da análise de cores, quando terminar.
-    fn poll_analysis(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.analysis_job else {
-            return;
-        };
-        let Some(result) = job.take_result() else {
-            return;
-        };
-        let same_folder = job.dir == self.state.video_dir();
-        self.analysis_job = None;
+    /// Terminada a análise de cores. Se a pasta foi trocada no meio, a
+    /// análise já está gravada na pasta antiga e é carregada quando ela for
+    /// aberta de novo.
+    fn analysis_done(
+        &mut self,
+        ctx: &egui::Context,
+        here: bool,
+        result: crate::colors::AnalysisResult,
+    ) {
         match result {
-            // Se a pasta foi trocada no meio, a análise já está gravada na
-            // pasta antiga e é carregada quando ela for aberta de novo
-            Ok(_) if !same_folder => {}
+            Ok(_) if !here => {}
             Ok((analysis, failed)) => {
                 self.state.set_analysis(analysis);
                 let groups = self.state.color_groups().len();
@@ -832,8 +793,8 @@ impl Core {
         let dir = self.state.video_dir().to_path_buf();
         let output = crate::compress::output_name(kind, &name);
         let audio = self.state.sound(&name);
-        let msg = if let Some(job) = &self.compress {
-            format!("Espere terminar: {}", job.kind.doing(&job.source))
+        let msg = if let Some(doing) = self.work.copying() {
+            format!("Espere terminar: {doing}")
         } else if crate::compress::is_output(kind, &name) {
             match kind {
                 Kind::Compress => "Este vídeo já é uma cópia comprimida",
@@ -845,54 +806,48 @@ impl Core {
         } else if dir.join(&output).exists() {
             format!("Já existe {}", output)
         } else {
-            let ctx = ctx.clone();
-            self.compress = Some(crate::compress::CompressJob::start(
-                kind,
-                &dir,
-                &name,
-                move || ctx.request_repaint_of(egui::ViewportId::ROOT),
-            ));
+            self.work.start_copy(kind, &dir, &name);
             format!("{} → {}", kind.doing(&name), output)
         };
         self.toast(ctx, msg);
     }
 
-    /// Terminada a compressão: a cópia herda as marcações do original, a
-    /// pasta é recarregada e a cópia passa a ser o vídeo atual, para ser
-    /// comparada na projeção.
-    fn poll_compress(&mut self, ctx: &egui::Context) {
-        let Some(result) = self.compress.as_ref().and_then(|j| j.take_result()) else {
-            return;
-        };
-        let job = self.compress.take().unwrap();
+    /// Terminada a cópia: ela herda as marcações do original, a pasta é
+    /// recarregada e a cópia passa a ser o vídeo atual, para ser comparada na
+    /// projeção.
+    fn copy_done(&mut self, ctx: &egui::Context, copied: Copied) {
+        let Copied {
+            here,
+            kind,
+            dir,
+            source,
+            output,
+            result,
+        } = copied;
+        let (source, output) = (source.as_str(), output.as_str());
         if let Err(e) = result {
-            let what = match job.kind {
+            let what = match kind {
                 crate::compress::Kind::Compress => "comprimir",
                 crate::compress::Kind::Mute => "tirar o som de",
             };
-            self.toast(ctx, format!("Não deu para {what} {}: {}", job.source, e));
+            self.toast(ctx, format!("Não deu para {what} {source}: {e}"));
             return;
         }
         let size = |name: &str| {
-            std::fs::metadata(job.dir.join(name))
+            std::fs::metadata(dir.join(name))
                 .map(|m| size_label(m.len()))
                 .unwrap_or_default()
         };
-        let msg = format!(
-            "Pronto: {} ({} → {})",
-            job.output,
-            size(&job.source),
-            size(&job.output)
-        );
+        let msg = format!("Pronto: {output} ({} → {})", size(source), size(output));
         // Pasta trocada no meio: a cópia fica lá, sem as marcações
-        if job.dir != self.state.video_dir() {
+        if !here {
             self.toast(ctx, msg);
             return;
         }
-        let saved = self.state.copy_mark(&job.source, &job.output);
+        let saved = self.state.copy_mark(source, output);
         // A cópia pode estar escondida pelo filtro de cor (ainda sem
         // análise): aí fica no original
-        self.reload_folder(ctx, job.dir.clone(), &[&job.output, &job.source]);
+        self.reload_folder(ctx, dir.to_path_buf(), &[output, source]);
         match saved {
             Ok(()) => self.toast(ctx, msg),
             Err(e) => self.toast(ctx, format!("{msg}; marcações não copiadas: {e}")),
@@ -900,59 +855,42 @@ impl Core {
     }
 
     /// Shift+X confirmado: para o vídeo e os quadrinhos, que seguram os
-    /// arquivos abertos; [`Core::poll_purge`] continua quando o mpv fechar.
+    /// arquivos abertos; a lixeira começa quando o mpv fechar (veja
+    /// [`Work::poll`]).
     fn start_purge(&mut self, plan: crate::curation::PurgePlan) {
-        if self.purging.is_some() {
+        if self.work.purging() {
             return;
         }
         if let Some(player) = self.player.as_mut() {
             player.stop();
         }
         self.gallery.cells = None;
-        self.purging = Some(Purging {
-            dir: self.state.video_dir().to_path_buf(),
-            plan,
-            current: self.state.current_name().map(str::to_string),
-            job: None,
-        });
+        let current = self.state.current_name().map(str::to_string);
+        self.work.start_purge(self.state.video_dir(), plan, current);
     }
 
-    /// Com o arquivo fechado, manda os excluídos para a lixeira (numa
-    /// thread); quando ela termina, recarrega a pasta no mesmo vídeo.
-    fn poll_purge(&mut self, ctx: &egui::Context) {
-        let Some(purging) = self.purging.as_mut() else {
-            return;
-        };
-        let Some(job) = &purging.job else {
-            // O mpv avisa quando fechou (e a tela redesenha)
-            if self.player.as_ref().is_none_or(|p| p.idle()) {
-                let (dir, plan) = (purging.dir.clone(), purging.plan.clone());
-                let ctx = ctx.clone();
-                purging.job = Some(crate::jobs::Job::spawn(None, move |worker| {
-                    let failures = crate::curation::delete_videos(&dir, &plan, |p| {
-                        trash::delete(p).map_err(|e| e.to_string())
-                    });
-                    worker.with(|r| *r = Some(failures));
-                    ctx.request_repaint_of(egui::ViewportId::ROOT);
-                }));
-            }
-            return;
-        };
-        let Some(failures) = job.with(Option::take) else {
-            return;
-        };
-        let Some(Purging {
-            dir, plan, current, ..
-        }) = self.purging.take()
-        else {
-            return;
-        };
+    /// Os excluídos foram para a lixeira: tira as marcações deles e
+    /// recarrega a pasta no mesmo vídeo.
+    fn purge_done(&mut self, ctx: &egui::Context, purged: Purged) {
+        let Purged {
+            here,
+            dir,
+            plan,
+            current,
+            failures,
+        } = purged;
         // Aqui, e não na thread: as marcações feitas enquanto ela rodava
-        // também valem
-        let msg = match (
-            crate::curation::forget_purged(&dir, &plan, &failures),
-            failures.first(),
-        ) {
+        // também valem. Na pasta aberta, pelo estado; numa que foi trocada
+        // no meio, direto no arquivo dela
+        let gone = plan.gone(&failures);
+        let forgotten = if here {
+            self.state
+                .forget_marks(&gone)
+                .map_err(|e| format!("Falha ao salvar {}: {e}", crate::curation::CURATION_FILE))
+        } else {
+            crate::curation::forget_marks(&dir, &gone)
+        };
+        let msg = match (forgotten, failures.first()) {
             (Err(e), _) => e,
             (Ok(()), None) => format!("{} vídeo(s) foram para a lixeira", plan.to_delete.len()),
             (Ok(()), Some((name, e))) => format!(
@@ -966,7 +904,7 @@ impl Core {
         // O vídeo foi parado: abre de novo, mesmo se a pasta não recarregar
         self.loaded = None;
         // Pasta trocada no meio: ela é recarregada quando for aberta de novo
-        if dir == self.state.video_dir() {
+        if here {
             let current: Vec<&str> = current.iter().map(String::as_str).collect();
             self.reload_folder(ctx, dir, &current);
         }
@@ -1099,7 +1037,7 @@ impl Core {
             }
         }
         if self.panels.is_open(Win::Filters) {
-            let analyzing = self.analysis_job.as_ref().map(|j| j.progress());
+            let analyzing = self.work.analysis_progress();
             let event = view::draw_filter_panel(ctx, &mut open, &self.state, analyzing);
             match event {
                 Some(view::FilterPanelEvent::Pick(filter)) => {
@@ -1126,7 +1064,7 @@ impl Core {
         }
         if self.panels.is_open(Win::Settings) {
             let status = view::AnalysisStatus {
-                running: self.analysis_job.as_ref().map(|j| j.progress()),
+                running: self.work.analysis_progress(),
                 pending: self.state.unanalyzed_count(),
                 total: self.state.video_names().len(),
                 error: self.analysis_error.as_deref(),
@@ -1148,8 +1086,8 @@ impl Core {
                     self.save_settings(ctx);
                     self.repaint_all(ctx);
                 }
-                Some(view::SettingsEvent::AnalyzeNow) => self.start_analysis(ctx),
-                Some(view::SettingsEvent::AnalyzeAll) => self.start_analysis_of(ctx, true),
+                Some(view::SettingsEvent::AnalyzeNow) => self.start_analysis(false),
+                Some(view::SettingsEvent::AnalyzeAll) => self.start_analysis(true),
                 None => {}
             }
         }
@@ -1161,7 +1099,7 @@ impl Core {
             match view::draw_analysis_prompt(ctx, self.state.unanalyzed_count()) {
                 Some(true) => {
                     self.analysis_prompt = false;
-                    self.start_analysis(ctx);
+                    self.start_analysis(false);
                 }
                 Some(false) => self.analysis_prompt = false,
                 None => {}
@@ -1208,7 +1146,7 @@ impl Core {
         self.forget_folder_reads();
         self.state.change_folder(dir.clone(), curation, analysis);
         self.loaded = None;
-        self.watch = None;
+        self.work.restart_watch();
         self.analysis_check = true;
         self.analysis_prompt = false;
         crate::folder::remember(&dir);
@@ -1363,7 +1301,7 @@ impl Core {
         }
         // Os quadrinhos seguram as prévias abertas enquanto os excluídos vão
         // para a lixeira
-        if !self.state.in_gallery() || self.purging.is_some() {
+        if !self.state.in_gallery() || self.work.purging() {
             self.gallery.cells = None;
             return;
         }
@@ -1525,7 +1463,7 @@ impl Core {
         let held = self.seam.is_some_and(|(s, _)| s.held());
         player.set_pause(self.state.in_gallery() || held);
         // Apagando os excluídos: nada abre até a lixeira terminar
-        if self.state.in_gallery() || self.purging.is_some() {
+        if self.state.in_gallery() || self.work.purging() {
             return;
         }
         // None: nenhum vídeo atual (nenhum passa pelos filtros)
@@ -1627,8 +1565,7 @@ impl Core {
         self.sync_text_draft(ctx);
         self.sync_peek(ctx);
         self.poll_folder_pick(ctx);
-        self.poll_analysis(ctx);
-        self.poll_watch(ctx);
+        self.poll_work(ctx);
         if !self.panels.is_open(Win::Fonts) {
             self.panels.font_ui.sample = false;
         } else if self.panels.font_ui.only_favorites {
@@ -1639,9 +1576,7 @@ impl Core {
                 self.repaint_all(ctx);
             }
         }
-        self.check_analysis(ctx);
-        self.poll_compress(ctx);
-        self.poll_purge(ctx);
+        self.check_analysis();
         self.sync_fonts(ctx);
         self.poll_seam();
         self.slides.suspend(self.seam.is_some());
@@ -1775,11 +1710,16 @@ impl CuratorApp {
             font_error,
             toast: None,
             toast_sticky: false,
-            analysis_job: None,
+            work: Work::new(
+                {
+                    let ctx = cc.egui_ctx.clone();
+                    Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
+                },
+                |p| trash::delete(p).map_err(|e| e.to_string()),
+            ),
             analysis_error: None,
             analysis_check: true,
             analysis_prompt: false,
-            watch: None,
             folder_pick: None,
             peek: None,
             identify: false,
@@ -1789,10 +1729,8 @@ impl CuratorApp {
             always_peek: std::env::var("VIDEO_CURATOR_PEEK").is_ok_and(|v| v == "1"),
             file_size: None,
             shown_info: None,
-            compress: None,
             settings,
             seam: None,
-            purging: None,
         };
         CuratorApp {
             core: Arc::new(CoreCell(Mutex::new(core))),

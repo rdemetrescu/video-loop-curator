@@ -894,6 +894,21 @@ impl AppState {
         Ok(())
     }
 
+    /// Tira das marcações os vídeos que não existem mais (os que foram para
+    /// a lixeira e as entradas órfãs).
+    pub fn forget_marks(&mut self, names: &[String]) -> Result<(), String> {
+        if !self.has_folder() {
+            return Ok(());
+        }
+        let mut updated = self.curation.clone();
+        for n in names {
+            updated.videos.remove(n);
+        }
+        self.store.save_curation(&self.video_dir, &updated)?;
+        self.curation = updated;
+        Ok(())
+    }
+
     /// A cópia (Shift+C, Shift+S) herda as marcações do original.
     pub fn copy_mark(&mut self, from: &str, to: &str) -> Result<(), String> {
         let mark = self.curation.mark(from);
