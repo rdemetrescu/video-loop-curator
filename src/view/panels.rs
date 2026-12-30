@@ -636,37 +636,49 @@ pub fn draw_help_panel(ctx: &egui::Context, bar: BottomBar, open: &mut bool) {
     };
     // A janela toda (título incluído) quase da altura da tela
     let max_height = (screen.height() - 60.0).max(120.0);
-    egui::Window::new("Atalhos")
-        .id(help_window_id())
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        // Sempre no centro da tela (não fica onde foi arrastada da outra vez)
-        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(max_height)
-                // Só rola se não couber nem com a altura da tela toda
-                .min_scrolled_height(max_height)
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        for (i, column) in columns.iter().enumerate() {
-                            if i > 0 {
-                                ui.add_space(28.0);
-                            }
-                            ui.vertical(|ui| help_sections(ui, column));
+    // Dá para arrastar (para os lados, para ler o que não coube numa tela
+    // pequena), mas abre sempre no centro (não onde foi deixada da outra vez)
+    let window = draggable_off_screen(
+        egui::Window::new("Atalhos")
+            .open(open)
+            .collapsible(false)
+            .resizable(false)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen.center()),
+        ctx,
+        HELP_WINDOW,
+    );
+    let layer = egui::LayerId::new(egui::Order::Middle, help_window_id());
+    let opening = !ctx.memory(|m| m.areas().visible_last_frame(&layer));
+    let window = if opening {
+        window.current_pos(screen.center())
+    } else {
+        window
+    };
+    window.show(ctx, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            // Só rola se não couber nem com a altura da tela toda
+            .min_scrolled_height(max_height)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for (i, column) in columns.iter().enumerate() {
+                        if i > 0 {
+                            ui.add_space(28.0);
                         }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "? ou F1 abre e fecha esta lista; Esc fecha.   {}",
-                            app_version()
-                        ))
-                        .color(NOTE_COLOR),
-                    );
+                        ui.vertical(|ui| help_sections(ui, column));
+                    }
                 });
-        });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "? ou F1 abre e fecha esta lista; Esc fecha.   {}",
+                        app_version()
+                    ))
+                    .color(NOTE_COLOR),
+                );
+            });
+    });
 }
 
 /// Boas-vindas, sem pasta aberta (a primeira vez): o app aparece antes da
@@ -842,8 +854,10 @@ fn section_title(ui: &mut egui::Ui, title: &str, key: Option<&str>) {
     ui.add_space(2.0);
 }
 
+const HELP_WINDOW: &str = "atalhos";
+
 fn help_window_id() -> egui::Id {
-    egui::Id::unique("janela-atalhos")
+    window_id(HELP_WINDOW)
 }
 
 fn help_sections(ui: &mut egui::Ui, sections: &[super::Section]) {
@@ -1180,6 +1194,49 @@ mod keyboard_tests {
         let rect = drag(&mut h, Vec2::new(-10000.0, -10000.0));
         assert!(near(rect.right(), TITLE_LEFT_VISIBLE.x), "{rect:?}");
         assert!(near(rect.top(), 0.0), "{rect:?}");
+    }
+
+    #[test]
+    /// A lista de atalhos sai da tela pelos lados (para ler o que não coube
+    /// numa tela pequena) e, fechada, abre de novo no centro.
+    fn atalhos_arrastam_e_abrem_no_centro() {
+        let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
+            |ui, open: &mut bool| {
+                if *open {
+                    draw_help_panel(ui.ctx(), BottomBar::default(), open);
+                }
+            },
+            true,
+        );
+        h.run();
+        let window = |h: &Harness<bool>| h.ctx.memory(|m| m.area_rect(help_window_id())).unwrap();
+        let screen = h.ctx.content_rect();
+        let center = window(&h).center();
+        assert!((center.x - screen.center().x).abs() < 1.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = window(&h).left_top() + Vec2::new(120.0, 12.0);
+        let by = Vec2::new(-5000.0, 0.0);
+        h.event(egui::Event::PointerMoved(from));
+        h.step();
+        h.event(button(from, true));
+        h.step();
+        for step in 1..=10 {
+            h.event(egui::Event::PointerMoved(from + by * step as f32 / 10.0));
+            h.step();
+        }
+        h.event(button(from + by, false));
+        h.run();
+        assert!((window(&h).right() - TITLE_LEFT_VISIBLE.x).abs() < 1.0);
+        *h.state_mut() = false;
+        h.run();
+        *h.state_mut() = true;
+        h.run();
+        assert!((window(&h).center().x - screen.center().x).abs() < 1.0);
     }
 
     #[test]

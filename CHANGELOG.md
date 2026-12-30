@@ -10,7 +10,8 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
 - As janelas de fonte, de texto, de filtros e de configurações saem da
   tela, arrastadas pelo título para baixo ou para os lados, até sobrar só
   um pedaço do título: dá para ver uma letra grande atrás delas (antes,
-  paravam na borda).
+  paravam na borda). A lista de atalhos (? ou F1) também, para ler o que
+  não coube numa tela pequena; ela continua abrindo no centro.
 - Com a janela de filtros aberta, ← → trocam o vídeo (na galeria, andam pela
   grade) e g abre e fecha a galeria, para ver o que passa pelo filtro sem
   fechar a janela.

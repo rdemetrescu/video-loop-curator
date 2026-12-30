@@ -272,7 +272,8 @@ vídeos.
 Para ver uma letra grande sem a janela na frente, arraste a janela pelo
 título para baixo ou para um dos lados: ela sai da tela até sobrar só um
 pedaço do título, por onde você a traz de volta. Vale também para as janelas de texto, de filtros e de
-configurações.
+configurações, e para a lista de atalhos (? ou F1), que numa tela pequena
+pode não caber: ela abre sempre no centro.
 
 ![Janela de fonte (t f) aberta sobre o vídeo: lista das fontes instaladas, peso, efeito e tamanho, com a letra ao fundo](docs/screenshots/fonte.jpg)
 
