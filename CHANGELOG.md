@@ -24,6 +24,8 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
 
 ### Correções
 
+- O Tab não para mais no título das janelas que se arrastam; na lista de
+  atalhos, o contorno amarelo não fica mais piscando em volta do título.
 - Na troca de vídeo, enquanto o novo abre, o vídeo anterior continua na
   tela com o escurecer, a letra e a borda de excluído dele (antes, por até
   1 s, já apareciam os do vídeo novo).

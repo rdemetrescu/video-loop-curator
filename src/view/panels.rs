@@ -739,11 +739,14 @@ pub fn draw_focus_ring(ctx: &egui::Context) {
     );
 }
 
-/// O X de fechar das janelas não é parada do Tab, como nos diálogos de
-/// desktop (o Esc fecha). O egui não deixa tirá-lo do Tab, nem dá para saber
-/// o id dele; mas é o único controle no canto de cima, à direita, da janela.
-/// Se o foco do teclado caiu nele, anota o sentido (Tab ou Shift+Tab), e
-/// [`pass_close_button`] o passa adiante no quadro seguinte.
+/// O título e o X de fechar das janelas não são paradas do Tab, como nos
+/// diálogos de desktop (arrasta-se com o mouse; o Esc fecha). O egui não
+/// deixa tirá-los do Tab: o título (das janelas que se arrastam) tem o id
+/// `"__title_click"` da janela, e o X é o controle pequeno no canto de cima,
+/// à direita. Se o foco do teclado caiu num deles, anota o sentido (Tab ou
+/// Shift+Tab), e [`pass_close_button`] o passa adiante no quadro seguinte.
+/// Numa janela sem outro controle (a lista de atalhos), o foco ia e voltava
+/// entre os dois para sempre: depois de [`MAX_SKIPS`] seguidos, ele sai.
 pub fn skip_close_button(ctx: &egui::Context) {
     let Some((id, via)) = ctx.memory(|m| m.focused().zip(m.focused_via())) else {
         return;
@@ -757,16 +760,34 @@ pub fn skip_close_button(ctx: &egui::Context) {
     let Some(resp) = ctx.read_response(id) else {
         return;
     };
-    let Some(window) = ctx.memory(|m| m.area_rect(resp.layer_id.id)) else {
+    let window_id = resp.layer_id.id;
+    let Some(window) = ctx.memory(|m| m.area_rect(window_id)) else {
         return;
     };
-    let in_corner = resp.layer_id.order == egui::Order::Middle
+    let close = resp.rect.width() <= CLOSE_BUTTON_ZONE
         && resp.rect.right() >= window.right() - CLOSE_BUTTON_ZONE
         && resp.rect.top() <= window.top() + CLOSE_BUTTON_ZONE;
-    if in_corner {
-        ctx.data_mut(|d| d.insert_temp(close_skip_id(), via));
+    let title = id == window_id.with("__title_click");
+    let skips = ctx.data(|d| d.get_temp::<usize>(skips_id())).unwrap_or(0);
+    if resp.layer_id.order != egui::Order::Middle || !(close || title) {
+        ctx.data_mut(|d| d.remove::<usize>(skips_id()));
+    } else if skips >= MAX_SKIPS {
+        ctx.data_mut(|d| d.remove::<usize>(skips_id()));
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    } else {
+        ctx.data_mut(|d| {
+            d.insert_temp(close_skip_id(), via);
+            d.insert_temp(skips_id(), skips + 1);
+        });
         ctx.request_repaint();
     }
+}
+
+/// Quantos controles do título (ele e o X) o Tab pula seguidos, no máximo.
+const MAX_SKIPS: usize = 2;
+
+fn skips_id() -> egui::Id {
+    egui::Id::unique("pulos-do-titulo")
 }
 
 /// Passa adiante o foco que caiu no X (ver [`skip_close_button`]). Chamar
@@ -1194,6 +1215,29 @@ mod keyboard_tests {
         let rect = drag(&mut h, Vec2::new(-10000.0, -10000.0));
         assert!(near(rect.right(), TITLE_LEFT_VISIBLE.x), "{rect:?}");
         assert!(near(rect.top(), 0.0), "{rect:?}");
+    }
+
+    #[test]
+    /// O Tab não para no título nem no X; na lista de atalhos, que não tem
+    /// outro controle, o foco não fica indo e voltando entre os dois.
+    fn tab_nao_para_no_titulo() {
+        let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
+            |ui, open: &mut bool| {
+                let ctx = ui.ctx().clone();
+                pass_close_button(&ctx);
+                draw_help_panel(&ctx, BottomBar::default(), open);
+                skip_close_button(&ctx);
+                draw_focus_ring(&ctx);
+            },
+            true,
+        );
+        h.run();
+        for _ in 0..3 {
+            h.key_press(Key::Tab);
+            // Antes, não parava de redesenhar (o foco pulava a cada quadro)
+            h.run();
+            assert_eq!(h.ctx.memory(|m| m.focused()), None);
+        }
     }
 
     #[test]
