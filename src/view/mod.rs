@@ -103,7 +103,7 @@ impl Scene {
             shadow: state.style().shadow,
             text: state.style().text.clone(),
             size_scale: state.style().size_percent() as f32 / 100.0,
-            fill: state.fill,
+            fill: state.fill(),
             progress: None,
         }
     }
@@ -161,13 +161,13 @@ pub fn draw_main(
     if resp.clicked() {
         actions.extend(reveal_click(ui));
     }
-    match state.display_mode {
+    match state.display_mode() {
         DisplayMode::Full => actions.extend(draw_hud(ui.ctx(), rect, state, info, extra_error)),
         DisplayMode::Indicators => draw_indicators(ui.ctx(), rect, state),
         DisplayMode::VideoOnly if peek => draw_indicators(ui.ctx(), rect, state),
         DisplayMode::VideoOnly => {}
     }
-    if peek && state.display_mode != DisplayMode::Full {
+    if peek && state.display_mode() != DisplayMode::Full {
         draw_info_overlay(ui.ctx(), rect, state, info);
     }
     if let Some(progress) = scene.progress {

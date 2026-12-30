@@ -18,6 +18,9 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
   de pasta e depois de Shift+C, Shift+S e Shift+X (antes, voltavam ao padrão).
 - Na projeção, no modo só vídeo, o mouse aparece na pergunta "Analisar os
   vídeos?" e na tela de boas-vindas (antes, ficava escondido).
+- Se não der para gravar as configurações (por uma tecla como v ou p, ou na
+  janela de monitores), o app avisa na tela, como já fazia na janela de
+  configurações (antes, só no terminal).
 
 ## 0.5.1 (27/12/2026)
 

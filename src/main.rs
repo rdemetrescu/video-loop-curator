@@ -22,6 +22,7 @@ mod reveal;
 mod seam;
 mod settings;
 mod state;
+mod store;
 mod style;
 mod video_info;
 mod view;
@@ -126,7 +127,10 @@ fn main() {
         Some(d) => d,
         None if !(purge || analyze) => {
             diag::step("sem pasta: boas-vindas");
-            run_app(state::AppState::without_folder().with_style(style::load()));
+            run_app(
+                state::AppState::without_folder(std::sync::Arc::new(store::Disk))
+                    .with_style(style::load()),
+            );
             return;
         }
         None => match folder::pick(None) {
@@ -168,7 +172,7 @@ fn main() {
     diag::step("marcações lidas");
     let analysis = colors::Analysis::load(&video_dir);
     diag::step("análise lida");
-    let state = state::AppState::new(video_dir, curation)
+    let state = state::AppState::new(std::sync::Arc::new(store::Disk), video_dir, curation)
         .with_style(style::load())
         .with_analysis(analysis);
     run_app(state);

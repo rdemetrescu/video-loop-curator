@@ -470,9 +470,7 @@ pub fn draw_hud(
                                 // o egui encosta o texto no topo da linha)
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 info_row(ui, state, info, true);
-                                for err in
-                                    [state.error.as_deref(), extra_error].into_iter().flatten()
-                                {
+                                for err in [state.error(), extra_error].into_iter().flatten() {
                                     ui.label(RichText::new(err).color(ERROR_RED));
                                 }
                             });

@@ -175,6 +175,11 @@ impl Core {
     fn handle(&mut self, ctx: &egui::Context, action: Action) {
         if self.state.apply(action) {
             self.panels.purge_plan = None; // as marcações podem ter mudado
+                                           // A próxima vez a galeria abre nesta grade
+            if matches!(action, Action::GridZoom(_)) && self.settings.galeria != self.state.grid() {
+                self.settings.galeria = self.state.grid();
+                self.save_settings(ctx);
+            }
             self.toast_after(ctx, action);
             return;
         }
@@ -193,7 +198,7 @@ impl Core {
             Action::StopProjection => self.projection.active = false,
             Action::ToggleSimulation => {
                 self.settings.simular_tela = !self.settings.simular_tela;
-                self.save_settings();
+                self.save_settings(ctx);
                 let (w, h) = self.settings.resolucao_simulada;
                 let msg = if self.settings.simular_tela {
                     format!("Vendo como na tela simulada, {w}×{h} (v volta à tela real)")
@@ -237,11 +242,7 @@ impl Core {
             // Sai do modo emenda e volta ao loop normal
             Action::Escape if self.seam.is_some() => self.seam = None,
             // Da galeria volta ao vídeo; do vídeo aberto pela galeria, volta a ela
-            Action::Escape if self.state.gallery => self.state.gallery = false,
-            Action::Escape if self.state.from_gallery => {
-                self.state.gallery = true;
-                self.state.from_gallery = false;
-            }
+            Action::Escape if self.state.gallery_back_pending() => self.state.gallery_back(),
             Action::Escape if self.projection.active => self.projection.active = false,
             Action::Escape => {}
             Action::ToggleIdentify => {
@@ -408,7 +409,7 @@ impl Core {
             }
             Action::ToggleProgress => {
                 self.settings.progresso = !self.settings.progresso;
-                self.save_settings();
+                self.save_settings(ctx);
                 let on = if self.settings.progresso {
                     "ligada"
                 } else {
@@ -466,14 +467,9 @@ impl Core {
         if let Action::GridZoom(_) = action {
             let (cols, rows) = self.state.grid();
             self.toast(ctx, format!("Grade {}x{}", cols, rows));
-            // A próxima vez a galeria abre nesta grade
-            if self.settings.galeria != (cols, rows) {
-                self.settings.galeria = (cols, rows);
-                self.save_settings();
-            }
         }
         if action == Action::ToggleFill {
-            let msg = if self.state.fill {
+            let msg = if self.state.fill() {
                 "Vídeo preenchendo a tela (cortando o que sobra)"
             } else {
                 "Vídeo no tamanho original (s preenche a tela)"
@@ -481,7 +477,7 @@ impl Core {
             self.toast(ctx, msg.to_string());
         }
         if action == Action::ToggleLyrics {
-            let msg = if self.state.lyrics_hidden {
+            let msg = if self.state.lyrics_hidden() {
                 "Letra escondida (l mostra)"
             } else {
                 "Letra visível"
@@ -536,7 +532,7 @@ impl Core {
         };
         match win {
             Some(w) => view::Keys::Window(w),
-            None if self.state.gallery => view::Keys::Gallery,
+            None if self.state.in_gallery() => view::Keys::Gallery,
             None => view::Keys::Main,
         }
     }
@@ -893,11 +889,7 @@ impl Core {
             self.toast(ctx, msg);
             return;
         }
-        let mut curation = self.state.curation().clone();
-        let mark = curation.mark(&job.source);
-        let saved = curation.set_mark(&job.output, mark).and_then(|()| {
-            crate::curation::save_curation(&job.dir, &curation).map_err(|e| e.to_string())
-        });
+        let saved = self.state.copy_mark(&job.source, &job.output);
         // A cópia pode estar escondida pelo filtro de cor (ainda sem
         // análise): aí fica no original
         self.reload_folder(ctx, job.dir.clone(), &[&job.output, &job.source]);
@@ -1041,7 +1033,7 @@ impl Core {
                 if (simulated.on, simulated.size) != (before.on, before.size) {
                     self.settings.simular_tela = simulated.on;
                     self.settings.resolucao_simulada = simulated.size;
-                    self.save_settings();
+                    self.save_settings(ctx);
                 }
                 self.repaint_all(ctx);
             }
@@ -1148,14 +1140,12 @@ impl Core {
             );
             match event {
                 Some(view::SettingsEvent::Changed(settings)) => {
-                    if let Err(e) = crate::settings::save(&settings) {
-                        self.toast(ctx, format!("Não deu para gravar as configurações: {e}"));
-                    }
                     if let Some(player) = self.player.as_mut() {
                         player.set_decoding(settings.decodificacao);
                         player.set_smooth(settings.suavizacao);
                     }
                     self.settings = settings;
+                    self.save_settings(ctx);
                     self.repaint_all(ctx);
                 }
                 Some(view::SettingsEvent::AnalyzeNow) => self.start_analysis(ctx),
@@ -1245,11 +1235,11 @@ impl Core {
         }
     }
 
-    /// Grava as configurações (uma mudança feita por tecla ou na janela de
-    /// monitores); se não der, avisa no terminal e segue com elas na memória.
-    fn save_settings(&self) {
+    /// Grava as configurações (uma mudança feita por tecla ou nas janelas);
+    /// se não der, avisa e segue com elas na memória.
+    fn save_settings(&mut self, ctx: &egui::Context) {
         if let Err(e) = crate::settings::save(&self.settings) {
-            eprintln!("⚠️  configurações: {e}");
+            self.toast(ctx, format!("Não deu para gravar as configurações: {e}"));
         }
     }
 
@@ -1373,7 +1363,7 @@ impl Core {
         }
         // Os quadrinhos seguram as prévias abertas enquanto os excluídos vão
         // para a lixeira
-        if !self.state.gallery || self.purging.is_some() {
+        if !self.state.in_gallery() || self.purging.is_some() {
             self.gallery.cells = None;
             return;
         }
@@ -1400,7 +1390,7 @@ impl Core {
         if ctx.viewport_id() == self.driver_id() {
             let screen = ctx.content_rect();
             let (cols, rows) = self.state.grid();
-            let area = view::gallery_area(screen, self.state.display_mode);
+            let area = view::gallery_area(screen, self.state.display_mode());
             if let Some(cell) = view::grid_cells(area, cols, rows).first() {
                 self.gallery.cell_px = cell.width() * ctx.pixels_per_point();
             }
@@ -1430,7 +1420,7 @@ impl Core {
     /// com erro não deixar a barra parada. None: mostrar o atual.
     fn held_index(&mut self, ctx: &egui::Context) -> Option<usize> {
         const MAX_HOLD: Duration = Duration::from_secs(1);
-        let opening = !self.state.gallery
+        let opening = !self.state.in_gallery()
             && self.state.current_name().is_some()
             && self.player.as_ref().is_some_and(|p| !p.measures_fresh())
             && self.load_started.elapsed() < MAX_HOLD;
@@ -1529,13 +1519,13 @@ impl Core {
         };
         // Com a galeria aberta o vídeo grande fica parado (e não troca de
         // arquivo a cada passo pela grade)
-        if self.state.gallery {
+        if self.state.in_gallery() {
             self.seam = None;
         }
         let held = self.seam.is_some_and(|(s, _)| s.held());
-        player.set_pause(self.state.gallery || held);
+        player.set_pause(self.state.in_gallery() || held);
         // Apagando os excluídos: nada abre até a lixeira terminar
-        if self.state.gallery || self.purging.is_some() {
+        if self.state.in_gallery() || self.purging.is_some() {
             return;
         }
         // None: nenhum vídeo atual (nenhum passa pelos filtros)
@@ -1558,7 +1548,7 @@ impl Core {
     /// j: toca a emenda do loop (o fim e o começo do vídeo) e para. Apertado
     /// de novo, toca outra vez.
     fn play_seam(&mut self, ctx: &egui::Context) {
-        if self.state.gallery {
+        if self.state.in_gallery() {
             return;
         }
         let Some(player) = self.player.as_mut() else {
@@ -1601,7 +1591,7 @@ impl Core {
     /// A barra fina embaixo do vídeo: a da emenda no modo emenda, senão a do
     /// vídeo todo se o p estiver ligado.
     fn progress(&self) -> Option<view::Progress> {
-        if self.state.gallery {
+        if self.state.in_gallery() {
             return None;
         }
         let player = self.player.as_ref()?;
@@ -1871,10 +1861,10 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     // projeção segue o modo do H, com barra, marcações e borda de excluído.
     // O mouse só some sobre o vídeo: na galeria ele escolhe os quadrinhos, e
     // nas janelas (também a pergunta da análise e as boas-vindas), os botões.
-    if core.state.display_mode == DisplayMode::VideoOnly
+    if core.state.display_mode() == DisplayMode::VideoOnly
         && core.state.has_folder()
         && !matches!(core.keys(), view::Keys::Window(_))
-        && !core.state.gallery
+        && !core.state.in_gallery()
     {
         ctx.set_cursor_icon(egui::CursorIcon::None);
     }
@@ -1952,7 +1942,7 @@ impl eframe::App for CuratorApp {
         if core.projection.active {
             // Prévia: a projeção é que conduz o vídeo
             ctx.request_repaint_after(PREVIEW_INTERVAL);
-        } else if core.state.gallery {
+        } else if core.state.in_gallery() {
             // Os quadrinhos chegam sem aviso: redesenha a cada vsync
             ctx.request_repaint();
         }

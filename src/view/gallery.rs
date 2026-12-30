@@ -84,13 +84,13 @@ pub(super) fn draw_gallery(
     let screen = ui.max_rect();
     let painter = ui.painter().clone();
     painter.rect_filled(screen, 0.0, Color32::BLACK);
-    let marks_visible = match state.display_mode {
+    let marks_visible = match state.display_mode() {
         DisplayMode::Full | DisplayMode::Indicators => true,
         DisplayMode::VideoOnly => peek,
     };
-    let full = state.display_mode == DisplayMode::Full;
+    let full = state.display_mode() == DisplayMode::Full;
     let (cols, rows) = state.grid();
-    let cells = grid_cells(gallery_area(screen, state.display_mode), cols, rows);
+    let cells = grid_cells(gallery_area(screen, state.display_mode()), cols, rows);
     let selected = state.position().0;
     // A miniatura é a tela inteira reduzida (para a letra encolher junto)
     let k = cells
@@ -124,7 +124,7 @@ pub(super) fn draw_gallery(
         if mark.has_tag(TAG_ESCURECER) {
             p.rect_filled(*cell, 0.0, Color32::from_black_alpha(102));
         }
-        if !state.lyrics_hidden && !mark.has_tag(TAG_CONTADOR) {
+        if !state.lyrics_hidden() && !mark.has_tag(TAG_CONTADOR) {
             // Cada vídeo com a cor de letra dele
             let mut cell_scene = scene.clone();
             cell_scene.lyrics_white = !mark.has_tag(TAG_LETRA_PRETA);
@@ -356,11 +356,7 @@ pub(super) fn draw_gallery_bar(
                                     .desired_width(160.0),
                             );
                         }
-                        let errors = [
-                            gallery.error.as_deref(),
-                            state.error.as_deref(),
-                            extra_error,
-                        ];
+                        let errors = [gallery.error.as_deref(), state.error(), extra_error];
                         for err in errors.into_iter().flatten() {
                             ui.label(RichText::new(err).color(ERROR_RED));
                         }

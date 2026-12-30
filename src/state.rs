@@ -1,11 +1,14 @@
 //! Estado e regras de negócio do curador, sem nenhuma dependência de interface.
-//! A camada de UI (egui) só lê este estado e envia [`Action`]s.
+//! A camada de UI (egui) só lê este estado e envia [`Action`]s. O disco (a
+//! lista de vídeos, as marcações e o estilo) fica atrás de um [`Store`].
 
 use crate::colors::{self, Analysis, VideoColors};
-use crate::curation::{self, Curation, Mark, Status};
+use crate::curation::{Curation, Mark, Status};
 use crate::filters::cycle;
-use crate::style::{self, LyricsStyle};
+use crate::store::Store;
+use crate::style::LyricsStyle;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub use crate::curation::{TAG_CONTADOR, TAG_DEVAGAR, TAG_ESCURECER, TAG_LETRA_PRETA};
 pub use crate::filters::{KindFilter, LoopFilter, RatingFilter};
@@ -208,16 +211,18 @@ struct Filters<'a> {
 
 #[derive(Clone)]
 pub struct AppState {
+    store: Arc<dyn Store>,
     video_dir: PathBuf,
     curation: Curation,
     videos: Vec<String>,
     idx: usize,
-    pub display_mode: DisplayMode,
+    display_mode: DisplayMode,
     /// Vídeo preenchendo a tela (cortando o que sobra, padrão) ou no tamanho
     /// original (tecla S): ver `view::video_rect`.
-    pub fill: bool,
-    pub error: Option<String>,
-    /// Fonte, borda e sombra da letra (gravados em `style::save`).
+    fill: bool,
+    /// A última gravação que falhou (marcações ou estilo).
+    error: Option<String>,
+    /// Fonte, borda e sombra da letra (gravados pelo [`Store`]).
     style: LyricsStyle,
     /// Cores dos vídeos (`--analisar`), se já analisadas.
     analysis: Option<Analysis>,
@@ -228,13 +233,13 @@ pub struct AppState {
     kind_filter: KindFilter,
     loop_filter: LoopFilter,
     /// Galeria aberta (G).
-    pub gallery: bool,
+    gallery: bool,
     /// O vídeo foi aberto pela galeria (Enter): Esc volta para ela.
-    pub from_gallery: bool,
+    from_gallery: bool,
     /// Índice em [`GRIDS`].
     grid: usize,
     /// Letra escondida (L).
-    pub lyrics_hidden: bool,
+    lyrics_hidden: bool,
     /// Nenhum vídeo atual: um filtro trocado não deixou passar nenhum (a tela
     /// fica preta, sem os dados do vídeo de antes). Escolher um vídeo desfaz.
     no_current: bool,
@@ -246,8 +251,8 @@ pub struct AppState {
 impl AppState {
     /// Sem pasta aberta (a primeira vez, antes de escolher uma): nada é
     /// lido nem gravado em disco até abrir uma pasta (Ctrl+O).
-    pub fn without_folder() -> Self {
-        Self::with_videos(PathBuf::new(), Curation::default(), Vec::new())
+    pub fn without_folder(store: Arc<dyn Store>) -> Self {
+        Self::with_videos(store, PathBuf::new(), Curation::default(), Vec::new())
     }
 
     /// Cópia para desenhar com outro vídeo como o atual: na troca de vídeo,
@@ -265,13 +270,57 @@ impl AppState {
         !self.video_dir.as_os_str().is_empty()
     }
 
-    pub fn new(video_dir: PathBuf, curation: Curation) -> Self {
-        let videos = curation::list_video_names(&video_dir);
-        Self::with_videos(video_dir, curation, videos)
+    pub fn display_mode(&self) -> DisplayMode {
+        self.display_mode
     }
 
-    pub fn with_videos(video_dir: PathBuf, curation: Curation, videos: Vec<String>) -> Self {
+    pub fn fill(&self) -> bool {
+        self.fill
+    }
+
+    /// A última gravação que falhou, se a seguinte ainda não deu certo.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn in_gallery(&self) -> bool {
+        self.gallery
+    }
+
+    pub fn lyrics_hidden(&self) -> bool {
+        self.lyrics_hidden
+    }
+
+    /// O Esc tem para onde voltar na galeria: sair dela ou, com o vídeo
+    /// aberto por ela, voltar a ela.
+    pub fn gallery_back_pending(&self) -> bool {
+        self.gallery || self.from_gallery
+    }
+
+    /// Esc: da galeria volta ao vídeo; do vídeo aberto pela galeria, volta
+    /// a ela.
+    pub fn gallery_back(&mut self) {
+        if self.gallery {
+            self.gallery = false;
+        } else if self.from_gallery {
+            self.gallery = true;
+            self.from_gallery = false;
+        }
+    }
+
+    pub fn new(store: Arc<dyn Store>, video_dir: PathBuf, curation: Curation) -> Self {
+        let videos = store.list_videos(&video_dir);
+        Self::with_videos(store, video_dir, curation, videos)
+    }
+
+    fn with_videos(
+        store: Arc<dyn Store>,
+        video_dir: PathBuf,
+        curation: Curation,
+        videos: Vec<String>,
+    ) -> Self {
         AppState {
+            store,
             video_dir,
             curation,
             videos,
@@ -325,7 +374,7 @@ impl AppState {
         curation: Curation,
         analysis: Option<Analysis>,
     ) {
-        self.videos = curation::list_video_names(&video_dir);
+        self.videos = self.store.list_videos(&video_dir);
         self.video_dir = video_dir;
         self.curation = curation;
         self.analysis = analysis;
@@ -807,7 +856,7 @@ impl AppState {
             return;
         }
         self.style = style;
-        if let Err(e) = style::save(&self.style) {
+        if let Err(e) = self.store.save_style(&self.style) {
             self.error = Some(format!("Erro ao salvar o estilo da letra: {}", e));
         }
     }
@@ -818,7 +867,7 @@ impl AppState {
         self.set_style(s);
     }
 
-    /// Só altera o estado em memória se conseguiu gravar no disco.
+    /// Marca o vídeo atual.
     fn save_mark(&mut self, mark: Mark) {
         let Some(name) = self.current_name().map(str::to_string) else {
             return;
@@ -826,17 +875,29 @@ impl AppState {
         if !self.has_folder() {
             return;
         }
-        let mut updated = self.curation.clone();
-        let result = updated.set_mark(&name, mark).and_then(|()| {
-            curation::save_curation(&self.video_dir, &updated).map_err(|e| e.to_string())
-        });
-        match result {
-            Ok(()) => {
-                self.curation = updated;
-                self.error = None;
-            }
+        match self.set_mark(&name, mark) {
+            Ok(()) => self.error = None,
             Err(e) => self.error = Some(format!("Erro ao salvar: {}", e)),
         }
+    }
+
+    /// Grava a marcação de `name`. Só altera o estado em memória se
+    /// conseguiu gravar: é o único lugar que grava o curadoria.json.
+    fn set_mark(&mut self, name: &str, mark: Mark) -> Result<(), String> {
+        if !self.has_folder() {
+            return Ok(());
+        }
+        let mut updated = self.curation.clone();
+        updated.set_mark(name, mark)?;
+        self.store.save_curation(&self.video_dir, &updated)?;
+        self.curation = updated;
+        Ok(())
+    }
+
+    /// A cópia (Shift+C, Shift+S) herda as marcações do original.
+    pub fn copy_mark(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let mark = self.curation.mark(from);
+        self.set_mark(to, mark)
     }
 
     /// Aplica as ações de negócio. Retorna `false` para ações que não são
@@ -960,28 +1021,25 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::store::Memory;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "video-loop-curator-test-{}-{}",
-            name,
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        for f in ["a.mp4", "b.mov", "c.webm"] {
-            fs::write(d.join(f), b"").unwrap();
-        }
-        d
+    const ABC: &[&str] = &["a.mp4", "b.mov", "c.webm"];
+
+    /// Uma pasta com `videos`, sem disco: o que for gravado fica no store.
+    fn with(videos: &[&str]) -> (AppState, Arc<Memory>) {
+        let store = Arc::new(Memory::default().folder("pasta", videos));
+        let s = AppState::new(store.clone(), "pasta".into(), Curation::default());
+        (s, store)
+    }
+
+    fn abc() -> AppState {
+        with(ABC).0
     }
 
     #[test]
     fn busca_pelo_nome() {
         assert_eq!(fold("Música ÁGUA"), "musica agua");
-        let d = temp_dir("busca");
-        fs::write(d.join("Céu Estrelado.mp4"), b"").unwrap();
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let (mut s, _) = with(&["a.mp4", "b.mov", "c.webm", "Céu Estrelado.mp4"]);
         s.set_name_filter(Some("CEU".into()));
         assert_eq!(s.current_name(), Some("Céu Estrelado.mp4"));
         assert_eq!(s.position(), (0, 1));
@@ -994,13 +1052,11 @@ mod tests {
         s.apply(Action::ClearFilters);
         assert_eq!(s.name_filter(), None);
         assert_eq!(s.position().1, 4);
-        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn filtro_de_emenda_e_contadores() {
         use crate::colors::{Analysis, VideoColors};
-        let d = temp_dir("emenda");
         let measured = |emenda: Option<f32>| VideoColors {
             familia: "Azul".into(),
             brilho: 0.1,
@@ -1014,7 +1070,7 @@ mod tests {
         analysis.videos.insert("a.mp4".into(), measured(Some(2.0)));
         analysis.videos.insert("b.mov".into(), measured(Some(15.0)));
         analysis.videos.insert("c.webm".into(), measured(None)); // arquivo antigo
-        let mut s = AppState::new(d.clone(), Curation::default()).with_analysis(Some(analysis));
+        let mut s = abc().with_analysis(Some(analysis));
         assert_eq!(s.unanalyzed_count(), 1);
         assert_eq!(s.loop_cut("b.mov"), Some(15.0));
         assert_eq!(s.loop_cut("a.mp4"), None);
@@ -1033,13 +1089,11 @@ mod tests {
 
         s.apply(Action::ClearFilters);
         assert_eq!(s.loop_filter(), LoopFilter::All);
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn filtro_de_cor_limita_a_navegacao() {
         use crate::colors::{Analysis, VideoColors};
-        let d = temp_dir("cor");
         let color = |f: &str| VideoColors {
             familia: f.into(),
             brilho: 0.1,
@@ -1053,7 +1107,7 @@ mod tests {
         analysis.videos.insert("a.mp4".into(), color("Azul"));
         analysis.videos.insert("b.mov".into(), color("Laranja"));
         analysis.videos.insert("c.webm".into(), color("Azul"));
-        let mut s = AppState::new(d.clone(), Curation::default()).with_analysis(Some(analysis));
+        let mut s = abc().with_analysis(Some(analysis));
         assert_eq!(s.color_groups()[0], ("Azul".to_string(), 2));
 
         s.next();
@@ -1083,46 +1137,40 @@ mod tests {
         again.videos.insert("c.webm".into(), color("Azul"));
         s.set_analysis(again);
         assert_eq!(s.current_name(), Some("c.webm"));
-        fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn trocar_de_pasta_mantem_a_exibicao_e_a_busca() {
-        let (one, two) = (temp_dir("troca-1"), temp_dir("troca-2"));
-        let mut s = AppState::new(one.clone(), Curation::default());
+        let store = Arc::new(Memory::default().folder("um", ABC).folder("dois", ABC));
+        let mut s = AppState::new(store, "um".into(), Curation::default());
         s.apply(Action::ToggleFill);
         s.apply(Action::ToggleLyrics);
         s.apply(Action::GridZoom(1));
         s.set_name_filter(Some("b".into()));
         s.set_color_filter(Some("Azul".into()));
         let grid = s.grid();
-        s.change_folder(two.clone(), Curation::default(), None);
-        assert_eq!(s.video_dir(), two);
-        assert!(!s.fill && s.lyrics_hidden);
+        s.change_folder("dois".into(), Curation::default(), None);
+        assert_eq!(s.video_dir(), PathBuf::from("dois"));
+        assert!(!s.fill() && s.lyrics_hidden());
         assert_eq!(s.grid(), grid);
         assert_eq!(s.name_filter(), Some("b"));
         assert_eq!(s.color_filter(), None);
         assert_eq!(s.current_name(), Some("b.mov"));
-        let _ = fs::remove_dir_all(one);
-        let _ = fs::remove_dir_all(two);
     }
 
     #[test]
     fn navegacao_da_a_volta() {
-        let d = temp_dir("nav");
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let mut s = abc();
         assert_eq!(s.len(), 3);
         s.prev();
         assert_eq!(s.current_name(), Some("c.webm"));
         s.next();
         assert_eq!(s.current_name(), Some("a.mp4"));
-        fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn lista_nova_fica_no_video_atual() {
-        let d = temp_dir("lista");
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let mut s = abc();
         s.next();
         assert_eq!(s.current_name(), Some("b.mov"));
         // Copiaram um vídeo que vem antes na ordem: continua no b.mov
@@ -1134,13 +1182,11 @@ mod tests {
         assert_eq!(s.current_name(), Some("c.webm"));
         s.set_videos(Vec::new());
         assert_eq!(s.current_name(), None);
-        fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn status_mutuamente_exclusivo_e_grava_json() {
-        let d = temp_dir("status");
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let (mut s, store) = with(ABC);
         s.toggle_status(Status::Selecionado);
         assert_eq!(s.current_mark().status, Some(Status::Selecionado));
         s.toggle_status(Status::Excluir);
@@ -1156,7 +1202,7 @@ mod tests {
         assert_eq!(s.playback_speed(), 0.5);
         assert!(!s.shows_lyrics());
 
-        let saved = curation::load_curation(&d).unwrap();
+        let saved = store.last_saved().unwrap();
         assert_eq!(
             saved.mark("a.mp4").tags,
             vec!["escurecer", "devagar", "contador"]
@@ -1165,16 +1211,14 @@ mod tests {
         s.next();
         assert!(!s.is_dimmed());
         assert!(s.shows_lyrics());
-        fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn galeria_navega_pela_grade() {
-        let d = temp_dir("grade");
-        for i in 0..10 {
-            fs::write(d.join(format!("v{:02}.mp4", i)), b"").unwrap();
-        }
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let names: Vec<String> = (0..10).map(|i| format!("v{:02}.mp4", i)).collect();
+        let mut videos: Vec<&str> = names.iter().map(String::as_str).collect();
+        videos.extend(ABC);
+        let (mut s, _) = with(&videos);
         s.apply(Action::ToggleGallery);
         s.apply(Action::GridZoom(1)); // 3x2: 6 por página
         assert_eq!(s.grid(), (3, 2));
@@ -1200,15 +1244,13 @@ mod tests {
         assert_eq!(s.position().0, 6);
         s.apply(Action::SelectPosition(2));
         s.apply(Action::OpenSelected);
-        assert!(!s.gallery && s.from_gallery);
+        assert!(!s.in_gallery() && s.gallery_back_pending());
         assert_eq!(s.position().0, 2);
-        fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn filtros_de_avaliacao_e_tipo() {
-        let d = temp_dir("aval");
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let mut s = abc();
         // a: favorito; b: excluído e contador; c: sem avaliação
         s.toggle_status(Status::Selecionado);
         s.next();
@@ -1248,33 +1290,75 @@ mod tests {
         s.apply(Action::CycleKindFilter); // volta a todos
         assert_eq!(s.kind_filter(), KindFilter::All);
         assert!(!s.filtering());
-        fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn galeria_pula_o_marcado_que_sai_do_filtro() {
-        let d = temp_dir("galfiltro");
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let mut s = abc();
         s.apply(Action::ToggleGallery);
         s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
         s.apply(Action::ToggleStatus(Status::Excluir)); // a sai
         assert_eq!(s.current_name(), Some("b.mov"));
         assert_eq!(s.position(), (0, 2));
-        fs::remove_dir_all(d).ok();
     }
 
     #[test]
     fn letra_preta_vale_so_para_o_video_e_grava() {
-        let d = temp_dir("preta");
-        let mut s = AppState::new(d.clone(), Curation::default());
+        let (mut s, store) = with(ABC);
         assert!(s.lyrics_white());
         s.apply(Action::ToggleTagNamed(TAG_LETRA_PRETA));
         assert!(!s.lyrics_white());
         s.next();
         assert!(s.lyrics_white()); // os outros continuam com letra branca
-        let saved = curation::load_curation(&d).unwrap();
+        let saved = store.last_saved().unwrap();
         assert_eq!(saved.mark("a.mp4").tags, vec![TAG_LETRA_PRETA]);
-        fs::remove_dir_all(d).ok();
+    }
+
+    #[test]
+    /// A cópia (Shift+C, Shift+S) herda as marcações do original, gravadas
+    /// pelo mesmo caminho das outras.
+    fn copia_herda_as_marcacoes() {
+        let (mut s, store) = with(ABC);
+        s.apply(Action::ToggleStatus(Status::Selecionado));
+        s.apply(Action::ToggleTagNamed(TAG_ESCURECER));
+        s.copy_mark("a.mp4", "a-leve.mp4").unwrap();
+        let saved = store.last_saved().unwrap();
+        assert_eq!(saved.mark("a-leve.mp4"), saved.mark("a.mp4"));
+        assert_eq!(
+            s.curation().mark("a-leve.mp4").status,
+            Some(Status::Selecionado)
+        );
+    }
+
+    #[test]
+    /// Sem conseguir gravar, a marcação não muda e o erro aparece; a
+    /// próxima gravação que der certo apaga o erro.
+    fn gravacao_que_falha_nao_marca() {
+        let store = Arc::new(Memory::default().folder("pasta", ABC).failing());
+        let mut s = AppState::new(store, "pasta".into(), Curation::default());
+        s.apply(Action::ToggleStatus(Status::Selecionado));
+        assert_eq!(s.current_mark().status, None);
+        assert!(s.error().unwrap().contains("disco cheio"));
+        assert!(s.copy_mark("a.mp4", "a-leve.mp4").is_err());
+        s.apply(Action::NextLyricsEffect);
+        assert!(s.error().unwrap().contains("estilo"));
+    }
+
+    #[test]
+    /// Esc na galeria: volta ao vídeo; no vídeo aberto pela galeria, volta
+    /// a ela.
+    fn esc_volta_pela_galeria() {
+        let mut s = abc();
+        assert!(!s.gallery_back_pending());
+        s.apply(Action::ToggleGallery);
+        assert!(s.gallery_back_pending());
+        s.gallery_back();
+        assert!(!s.in_gallery() && !s.gallery_back_pending());
+        s.apply(Action::ToggleGallery);
+        s.apply(Action::OpenSelected);
+        assert!(!s.in_gallery() && s.gallery_back_pending());
+        s.gallery_back();
+        assert!(s.in_gallery());
     }
 
     #[test]
