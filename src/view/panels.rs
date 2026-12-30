@@ -16,15 +16,16 @@ pub struct SimulatedScreen {
     pub exact: bool,
 }
 
-/// Janela (tecla M) para escolher os monitores de projeção.
+/// Janela (tecla M) para escolher os monitores de projeção. Cada mudança
+/// volta como a [`Action`] da tecla que faz o mesmo (1 a 9, v, r).
 pub fn draw_monitor_panel(
     ctx: &egui::Context,
     open: &mut bool,
     monitors: &[Monitor],
     monitor_error: Option<&str>,
-    selected: &mut [bool],
+    selected: &[bool],
     projecting: bool,
-    simulated: &mut SimulatedScreen,
+    simulated: SimulatedScreen,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     egui::Window::new("Monitores de projeção")
@@ -41,8 +42,11 @@ pub fn draw_monitor_panel(
             if monitors.is_empty() {
                 ui.label("Nenhum monitor encontrado.");
             }
-            for (m, sel) in monitors.iter().zip(selected.iter_mut()) {
-                ui.checkbox(sel, m.describe());
+            for (i, (m, sel)) in monitors.iter().zip(selected).enumerate() {
+                let mut on = *sel;
+                if ui.checkbox(&mut on, m.describe()).changed() {
+                    actions.push(Action::ToggleMonitor(i + 1));
+                }
             }
             if !monitors.is_empty() {
                 ui.label(
@@ -53,7 +57,7 @@ pub fn draw_monitor_panel(
             }
             ui.separator();
             // A tela simulada: os selos e a projeção como na tela do culto
-            simulated_screen_choice(ui, simulated);
+            simulated_screen_choice(ui, simulated, &mut actions);
             ui.separator();
             ui.horizontal(|ui| {
                 if projecting {
@@ -376,13 +380,6 @@ pub(super) fn family_color(name: &str) -> Color32 {
 }
 
 /// O que foi clicado na janela de filtros.
-pub enum FilterPanelEvent {
-    /// Filtrar pelo grupo (None = todas).
-    Pick(Option<String>),
-    /// Filtros de avaliação e tipo (clicados).
-    Action(Action),
-}
-
 /// Janela (tecla f) de filtros: avaliação, tipo, emenda e grupo de cor. A
 /// lista de cores é a principal da janela (↑ ↓ andam nela sem precisar do
 /// Tab); a, t e l circulam os outros filtros (tratados em `window_actions`).
@@ -393,7 +390,7 @@ pub fn draw_filter_panel(
     open: &mut bool,
     state: &AppState,
     analyzing: Option<(usize, usize)>,
-) -> Option<FilterPanelEvent> {
+) -> Option<Action> {
     let mut event = None;
     egui::Window::new("Filtros")
         .open(open)
@@ -403,7 +400,7 @@ pub fn draw_filter_panel(
         .default_pos(Pos2::new(20.0, 20.0))
         .show(ctx, |ui| {
             ui.set_max_width(300.0);
-            let mut set = |action| event = Some(FilterPanelEvent::Action(action));
+            let mut set = |action| event = Some(action);
             section_title(ui, "Avaliação", Some("a"));
             let rating =
                 |f: RatingFilter| format!("{} ({})", f.label(), state.count_with_rating(f));
@@ -463,7 +460,7 @@ pub fn draw_filter_panel(
                         .inner
                     });
                 if let Some(i) = out.picked {
-                    event = Some(FilterPanelEvent::Pick(options[i].0.clone()));
+                    event = Some(Action::SetColorFilter(i));
                 }
                 ui.add_space(4.0);
                 ui.weak("← → trocam o vídeo · Shift+F limpa todos os filtros · f ou Esc fecha");
@@ -502,13 +499,13 @@ fn color_swatch(ui: &mut egui::Ui, group: Option<&str>) {
 }
 
 /// Janela (Shift+X) que confirma e manda para a lixeira os vídeos marcados
-/// para excluir. Devolve true quando o usuário confirma.
+/// para excluir. Devolve [`Action::ConfirmPurge`] quando o usuário confirma.
 pub fn draw_purge_panel(
     ctx: &egui::Context,
     open: &mut bool,
     plan: &crate::curation::PurgePlan,
-) -> bool {
-    let mut confirmed = false;
+) -> Option<Action> {
+    let mut confirmed = None;
     let mut cancel = false;
     egui::Window::new("Apagar excluídos")
         .open(open)
@@ -558,7 +555,7 @@ pub fn draw_purge_panel(
                 let button =
                     egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(RED);
                 if ui.add(button).clicked() {
-                    confirmed = true;
+                    confirmed = Some(Action::ConfirmPurge);
                 }
                 if ui.button("Cancelar").clicked() {
                     cancel = true;
@@ -816,10 +813,14 @@ const COMMON_SCREENS: &[(i32, i32)] = &[
 /// Na janela de monitores: liga e desliga a tela simulada, a resolução dela
 /// e como ela aparece na projeção. Desligada, as escolhas continuam à vista
 /// (apagadas) e guardadas.
-fn simulated_screen_choice(ui: &mut egui::Ui, sim: &mut SimulatedScreen) {
-    ui.checkbox(&mut sim.on, "Simular outra tela");
+fn simulated_screen_choice(ui: &mut egui::Ui, sim: SimulatedScreen, actions: &mut Vec<Action>) {
+    let mut on = sim.on;
+    if ui.checkbox(&mut on, "Simular outra tela").changed() {
+        actions.push(Action::ToggleSimulation);
+    }
     ui.add_enabled_ui(sim.on, |ui| {
-        let (w, h) = &mut sim.size;
+        let (mut width, mut height) = sim.size;
+        let (w, h) = (&mut width, &mut height);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add(egui::DragValue::new(w).range(320..=7680).suffix(" largura"));
@@ -836,6 +837,9 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: &mut SimulatedScreen) {
         let chosen = COMMON_SCREENS.iter().position(|&s| s == (*w, *h));
         if let Some(i) = Options::new("Resolução", &labels, chosen, OptionsLook::Chips).show(ui) {
             (*w, *h) = COMMON_SCREENS[i];
+        }
+        if (width, height) != sim.size {
+            actions.push(Action::SetSimulatedSize(width, height));
         }
         // Como os botões das resoluções: o escolhido em azul (o mesmo que o r)
         ui.add_space(8.0);
@@ -858,7 +862,9 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: &mut SimulatedScreen) {
                 label,
                 OptionsLook::Chips,
             ) {
-                sim.exact = exact;
+                if exact != sim.exact {
+                    actions.push(Action::ToggleSimulatedSize);
+                }
             }
         });
     });
@@ -967,6 +973,7 @@ mod help_tests {
 mod keyboard_tests {
     use super::*;
     use crate::fonts::{Face, Family};
+    use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
 
     struct Fonts {
@@ -1117,6 +1124,61 @@ mod keyboard_tests {
                 actions: Vec::new(),
             },
         )
+    }
+
+    #[test]
+    /// Na janela de monitores, cada clique volta como a ação da tecla que
+    /// faz o mesmo (1, v, r), sem mexer em nada por fora.
+    fn janela_de_monitores_devolve_as_acoes() {
+        let monitor = Monitor {
+            index: 0,
+            name: "Projetor".into(),
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+            primary: false,
+        };
+        let label = monitor.describe();
+        // O ▶ vem das fontes que o app carrega (aqui não importa o desenho)
+        let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                let mut open = true;
+                let simulated = SimulatedScreen {
+                    on: true,
+                    size: (1280, 800),
+                    exact: false,
+                };
+                actions.extend(draw_monitor_panel(
+                    ui.ctx(),
+                    &mut open,
+                    std::slice::from_ref(&monitor),
+                    None,
+                    &[false],
+                    false,
+                    simulated,
+                ));
+            },
+            Vec::new(),
+        );
+        for clicked in [
+            label.as_str(),
+            "Simular outra tela",
+            "1920×1080",
+            "tamanho real",
+        ] {
+            h.get_by_label(clicked).click();
+            h.run();
+        }
+        assert_eq!(
+            h.state(),
+            &[
+                Action::ToggleMonitor(1),
+                Action::ToggleSimulation,
+                Action::SetSimulatedSize(1920, 1080),
+                Action::ToggleSimulatedSize,
+            ]
+        );
     }
 
     #[test]

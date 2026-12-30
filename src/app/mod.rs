@@ -213,6 +213,7 @@ impl Core {
                     }
                 };
                 self.toast(ctx, msg);
+                self.repaint_all(ctx);
             }
             // Esc sai primeiro do diagnóstico das telas (Ctrl+M), que cobre tudo
             Action::Escape if self.identify => self.identify = false,
@@ -246,6 +247,17 @@ impl Core {
                 }
             }
             Action::ToggleMonitor(_) => {}
+            Action::SetSimulatedSize(w, h) => {
+                self.settings.resolucao_simulada = (w, h);
+                self.save_settings(ctx);
+                self.repaint_all(ctx);
+            }
+            Action::ConfirmPurge => {
+                if let Some(plan) = self.panels.purge_plan.take() {
+                    self.panels.open = None;
+                    self.start_purge(plan);
+                }
+            }
             Action::NextSlide | Action::PrevSlide => {
                 let delta = if action == Action::NextSlide { 1 } else { -1 };
                 let timer_was_on = self.slides.timer;
@@ -477,9 +489,11 @@ impl Core {
                 | Action::SetKindFilter(_)
                 | Action::CycleLoopFilter
                 | Action::SetLoopFilter(_)
+                | Action::SetColorFilter(_)
         ) {
             let msg = self.filter_summary();
             self.toast(ctx, msg);
+            self.repaint_all(ctx);
         }
     }
 
@@ -951,30 +965,20 @@ impl Core {
         // Fica falso se a janela aberta for fechada neste quadro
         let mut open = true;
         if self.panels.is_open(Win::Monitors) {
-            let before = view::SimulatedScreen {
+            let simulated = view::SimulatedScreen {
                 on: self.settings.simular_tela,
                 size: self.settings.resolucao_simulada,
                 exact: self.simulated_exact,
             };
-            let mut simulated = before;
             clicked.extend(view::draw_monitor_panel(
                 ctx,
                 &mut open,
                 &self.projection.monitors,
                 self.projection.monitor_error.as_deref(),
-                &mut self.projection.selected,
+                &self.projection.selected,
                 self.projection.active,
-                &mut simulated,
+                simulated,
             ));
-            if simulated != before {
-                self.simulated_exact = simulated.exact;
-                if (simulated.on, simulated.size) != (before.on, before.size) {
-                    self.settings.simular_tela = simulated.on;
-                    self.settings.resolucao_simulada = simulated.size;
-                    self.save_settings(ctx);
-                }
-                self.repaint_all(ctx);
-            }
         }
         if self.panels.is_open(Win::Text) {
             let (_, index, total) = self.slides.current(ctx, self.state.style());
@@ -1039,16 +1043,7 @@ impl Core {
         if self.panels.is_open(Win::Filters) {
             let analyzing = self.work.analysis_progress();
             let event = view::draw_filter_panel(ctx, &mut open, &self.state, analyzing);
-            match event {
-                Some(view::FilterPanelEvent::Pick(filter)) => {
-                    self.state.set_color_filter(filter);
-                    let msg = self.filter_summary();
-                    self.toast(ctx, msg);
-                    self.repaint_all(ctx);
-                }
-                Some(view::FilterPanelEvent::Action(a)) => clicked.push(a),
-                None => {}
-            }
+            clicked.extend(event);
         }
         if self.panels.is_open(Win::Purge) {
             let (dir, curation) = (self.state.video_dir(), self.state.curation());
@@ -1056,11 +1051,7 @@ impl Core {
                 .panels
                 .purge_plan
                 .get_or_insert_with(|| crate::curation::plan_purge(dir, curation));
-            if view::draw_purge_panel(ctx, &mut open, plan) {
-                let plan = self.panels.purge_plan.take().unwrap_or_default();
-                open = false;
-                self.start_purge(plan);
-            }
+            clicked.extend(view::draw_purge_panel(ctx, &mut open, plan));
         }
         if self.panels.is_open(Win::Settings) {
             let status = view::AnalysisStatus {

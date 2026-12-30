@@ -68,6 +68,8 @@ pub enum Action {
     /// Teclas 1 a 9 com a janela de monitores aberta: liga/desliga o monitor
     /// de número n (contando de 1, como na janela).
     ToggleMonitor(usize),
+    /// Resolução da tela simulada (largura, altura), na janela de monitores.
+    SetSimulatedSize(i32, i32),
     /// ↑ / ↓: próxima / anterior combinação de borda e sombra da letra.
     NextLyricsEffect,
     PrevLyricsEffect,
@@ -118,10 +120,14 @@ pub enum Action {
     SetRatingFilter(RatingFilter),
     SetKindFilter(KindFilter),
     SetLoopFilter(LoopFilter),
+    /// Filtrar pela opção de cor `i` de [`AppState::color_options`].
+    SetColorFilter(usize),
     /// Ctrl+O: escolher outra pasta de vídeos.
     ChangeFolder,
     /// Shift+X: janela para apagar os vídeos marcados para excluir.
     TogglePurgePanel,
+    /// Mandar os excluídos para a lixeira (confirmado na janela).
+    ConfirmPurge,
     /// Ctrl+,: abre/fecha a janela de configurações.
     ToggleSettingsPanel,
     /// ? ou F1: abre/fecha a janela de atalhos.
@@ -950,6 +956,7 @@ impl AppState {
             | Action::ToggleMonitorPanel
             | Action::ToggleIdentify
             | Action::ToggleMonitor(_)
+            | Action::SetSimulatedSize(..)
             | Action::ToggleFontPanel
             | Action::ToggleTextPanel
             | Action::NextSlide
@@ -969,6 +976,7 @@ impl AppState {
             | Action::ToggleFilterPanel
             | Action::ChangeFolder
             | Action::TogglePurgePanel
+            | Action::ConfirmPurge
             | Action::ToggleSettingsPanel
             | Action::ToggleHelpPanel
             | Action::ToggleProgress
@@ -1030,6 +1038,11 @@ impl AppState {
             Action::SetLoopFilter(f) => {
                 self.loop_filter = f;
                 self.after_filter_change();
+            }
+            Action::SetColorFilter(i) => {
+                if let Some((filter, _)) = self.color_options().get(i).cloned() {
+                    self.set_color_filter(filter);
+                }
             }
         }
         true

@@ -9,6 +9,8 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
 
 - Com a janela de filtros aberta, ← → trocam o vídeo, para ver o que passa
   pelo filtro sem fechar a janela.
+- Na janela de monitores, ligar a tela simulada e trocar o tamanho dela na
+  projeção mostram o mesmo aviso das teclas v e r.
 
 ### Correções
 
