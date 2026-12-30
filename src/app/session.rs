@@ -1,5 +1,6 @@
 //! O que cada ação faz, sem egui: as teclas e os botões chegam como
-//! [`Action`]s, e o que terminou em segundo plano como um [`Done`]; os dois
+//! [`Action`]s, o que as janelas devolvem como um [`WindowEvent`] e o que
+//! terminou em segundo plano como um [`Done`]; os três
 //! saem como mudanças no estado e uma lista de [`Effect`]s, que o `Core`
 //! aplica (avisos, redesenhar, gravar as configurações, abrir o gerenciador
 //! de arquivos, começar uma cópia...). O que só o `Core` sabe (o modo emenda,
@@ -14,6 +15,7 @@ use crate::compress::Kind;
 use crate::curation::PurgePlan;
 use crate::settings::Settings;
 use crate::state::{Action, AppState};
+use crate::style::LyricsStyle;
 use crate::video_info::{fmt_number, size_label};
 use crate::view::{self, Win};
 use std::path::PathBuf;
@@ -59,6 +61,26 @@ pub(super) struct Env {
     pub(super) has_catalog: bool,
     /// O gerenciador de arquivos seleciona vários arquivos de uma vez.
     pub(super) selects_many: bool,
+    /// A análise dos vídeos está rodando.
+    pub(super) analyzing: bool,
+}
+
+/// O que uma janela devolveu (as que não devolvem [`Action`]s).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum WindowEvent {
+    /// A janela aberta foi fechada (no X, ou "Descartar" na de texto).
+    Closed,
+    /// Ctrl+S na janela de texto: o rascunho vai para a tela.
+    SaveText,
+    /// A janela de fonte mudou o estilo da letra.
+    Style(LyricsStyle),
+    /// As configurações mudaram.
+    Settings(Settings),
+    /// Analisar os vídeos (nas configurações ou na pergunta): só os que
+    /// faltam, ou todos de novo (`from_scratch`).
+    Analyze { from_scratch: bool },
+    /// "Agora não" na pergunta da análise.
+    DeclinePrompt,
 }
 
 /// O que o `Core` faz depois de uma ação.
@@ -99,6 +121,8 @@ pub(super) enum Effect {
     RememberFolder(PathBuf),
     /// Analisar os vídeos da pasta (todos de novo, com `true`).
     StartAnalysis(bool),
+    /// Passar ao mpv a decodificação e a suavização das configurações.
+    PlayerSettings,
 }
 
 impl Session {
@@ -106,6 +130,78 @@ impl Session {
     /// aviso rápido, se houver); as de interface (janelas, projeção, slides)
     /// são tratadas aqui.
     pub(super) fn handle(&mut self, action: Action, env: &Env) -> Vec<Effect> {
+        let mut out = self.act(action, env);
+        self.settle(&mut out);
+        out
+    }
+
+    /// O que uma janela devolveu.
+    pub(super) fn window(&mut self, event: WindowEvent, env: &Env) -> Vec<Effect> {
+        let mut out = Vec::new();
+        match event {
+            WindowEvent::Closed => self.panels.open = None,
+            WindowEvent::SaveText => {
+                if let Some(draft) = self.panels.text_draft.take() {
+                    let mut style = self.state.style().clone();
+                    style.text = draft;
+                    self.state.set_style(style);
+                    out.push(Effect::Toast("Letra salva".to_string()));
+                    out.push(Effect::RepaintAll);
+                }
+                self.panels.open = None;
+            }
+            WindowEvent::Style(style) => {
+                self.state.set_style(style);
+                out.push(Effect::RepaintAll);
+            }
+            WindowEvent::Settings(settings) => {
+                self.settings = settings;
+                out.push(Effect::PlayerSettings);
+                out.push(Effect::SaveSettings);
+                out.push(Effect::RepaintAll);
+            }
+            WindowEvent::Analyze { from_scratch } => {
+                out.extend(self.start_analysis(from_scratch, env.analyzing))
+            }
+            WindowEvent::DeclinePrompt => self.panels.prompt = false,
+        }
+        self.settle(&mut out);
+        out
+    }
+
+    /// Depois de cada ação ou janela: a janela de texto fechada sem Ctrl+S
+    /// (Esc, X, outra janela aberta) descarta o rascunho, avisando se havia
+    /// alteração; a janela de fonte fechada desliga a frase de teste; a de
+    /// apagar aberta tem o plano em dia (é calculado só aqui, não a cada
+    /// quadro: consulta o disco para cada vídeo).
+    fn settle(&mut self, out: &mut Vec<Effect>) {
+        if !self.panels.is_open(Win::Text) {
+            if let Some(draft) = self.panels.text_draft.take() {
+                if draft != self.state.style().text {
+                    out.push(Effect::Toast("Alteração da letra descartada".to_string()));
+                }
+            }
+        }
+        if !self.panels.is_open(Win::Fonts) {
+            self.panels.font_ui.sample = false;
+        }
+        if self.panels.is_open(Win::Purge) && self.panels.purge_plan.is_none() {
+            self.panels.purge_plan = Some(self.state.purge_plan());
+        }
+    }
+
+    /// Começa a análise, se há pasta e ela não está rodando.
+    fn start_analysis(&mut self, from_scratch: bool, analyzing: bool) -> Option<Effect> {
+        // Sem pasta, o caminho vazio seria a pasta de onde o app foi aberto
+        if analyzing || !self.state.has_folder() {
+            return None;
+        }
+        self.panels.prompt = false;
+        self.analysis_error = None;
+        Some(Effect::StartAnalysis(from_scratch))
+    }
+
+    fn act(&mut self, action: Action, env: &Env) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.state.apply(action) {
             self.panels.purge_plan = None; // as marcações podem ter mudado
@@ -402,6 +498,12 @@ impl Session {
 
     /// Troca a pasta dos vídeos (ver [`AppState::open_folder`]).
     pub(super) fn open_folder(&mut self, dir: PathBuf) -> Vec<Effect> {
+        let mut out = self.open_folder_inner(dir);
+        self.settle(&mut out);
+        out
+    }
+
+    fn open_folder_inner(&mut self, dir: PathBuf) -> Vec<Effect> {
         let mut out = Vec::new();
         if let Err(e) = self.state.open_folder(dir.clone()) {
             out.push(Effect::Toast(e));
@@ -449,7 +551,7 @@ impl Session {
             return None;
         }
         match self.settings.analise_automatica {
-            crate::settings::AutoAnalysis::Sempre => return Some(Effect::StartAnalysis(false)),
+            crate::settings::AutoAnalysis::Sempre => return self.start_analysis(false, analyzing),
             crate::settings::AutoAnalysis::Perguntar => self.panels.prompt = true,
             crate::settings::AutoAnalysis::Manual => {}
         }
@@ -459,8 +561,14 @@ impl Session {
     /// O que terminou em segundo plano (veja `Work::poll`).
     pub(super) fn done(&mut self, done: Done) -> Vec<Effect> {
         let mut out = Vec::new();
+        self.finish(done, &mut out);
+        self.settle(&mut out);
+        out
+    }
+
+    fn finish(&mut self, done: Done, out: &mut Vec<Effect>) {
         match done {
-            Done::Analysis { here, result } => self.analysis_done(here, result, &mut out),
+            Done::Analysis { here, result } => self.analysis_done(here, result, out),
             Done::Changed {
                 names,
                 added,
@@ -487,10 +595,9 @@ impl Session {
                 }
                 out.push(Effect::RepaintAll);
             }
-            Done::Copy(copied) => self.copy_done(copied, &mut out),
-            Done::Purge(purged) => self.purge_done(purged, &mut out),
+            Done::Copy(copied) => self.copy_done(copied, out),
+            Done::Purge(purged) => self.purge_done(purged, out),
         }
-        out
     }
 
     /// Terminada a análise de cores. Se a pasta foi trocada no meio, a
@@ -916,5 +1023,90 @@ mod tests {
         assert_eq!(s.check_analysis(true), None); // espera a que está rodando
         assert_eq!(s.check_analysis(false), Some(Effect::StartAnalysis(false)));
         assert_eq!(s.check_analysis(false), None); // uma vez só
+    }
+
+    #[test]
+    /// O rascunho da letra só vai para a tela com Ctrl+S; fechar de outro
+    /// jeito descarta, avisando se havia alteração.
+    fn rascunho_da_letra() {
+        let mut s = session(&["a.mp4"]);
+        let env = Env::default();
+        s.handle(Action::ToggleTextPanel, &env);
+        *s.panels.text_draft.as_mut().unwrap() = "Aleluia".into();
+        let out = s.window(WindowEvent::SaveText, &env);
+        assert_eq!(toasts(&out), ["Letra salva"]);
+        assert_eq!(s.state.style().text, "Aleluia");
+        assert_eq!(s.panels.top(), None);
+
+        // Sem mudar nada: fecha calado
+        s.handle(Action::ToggleTextPanel, &env);
+        assert!(toasts(&s.window(WindowEvent::Closed, &env)).is_empty());
+        // Mudou e fechou com Esc
+        s.handle(Action::ToggleTextPanel, &env);
+        *s.panels.text_draft.as_mut().unwrap() = "Glória".into();
+        let out = s.handle(Action::Escape, &env);
+        assert_eq!(toasts(&out), ["Alteração da letra descartada"]);
+        assert_eq!(s.state.style().text, "Aleluia");
+        assert_eq!(s.panels.text_draft, None);
+    }
+
+    #[test]
+    /// As configurações mudadas vão para o mpv e são gravadas.
+    fn configuracoes_vao_para_o_mpv() {
+        let mut s = session(&["a.mp4"]);
+        let settings = Settings {
+            simular_tela: true,
+            ..Settings::default()
+        };
+        let out = s.window(WindowEvent::Settings(settings.clone()), &Env::default());
+        assert_eq!(
+            out,
+            [
+                Effect::PlayerSettings,
+                Effect::SaveSettings,
+                Effect::RepaintAll
+            ]
+        );
+        assert!(s.settings.simular_tela);
+    }
+
+    #[test]
+    /// Analisar (nas configurações ou na pergunta) fecha a pergunta e limpa
+    /// o erro de antes; com a análise rodando, ou sem pasta, nada.
+    fn analisar_pela_janela() {
+        let mut s = session(&["a.mp4"]);
+        s.panels.prompt = true;
+        s.analysis_error = Some("falhou".into());
+        let running = Env {
+            analyzing: true,
+            ..Env::default()
+        };
+        let analyze = WindowEvent::Analyze { from_scratch: true };
+        assert!(s.window(analyze.clone(), &running).is_empty());
+        assert!(s.panels.prompt);
+        assert_eq!(
+            s.window(analyze, &Env::default()),
+            [Effect::StartAnalysis(true)]
+        );
+        assert!(!s.panels.prompt && s.analysis_error.is_none());
+
+        s.panels.prompt = true;
+        s.window(WindowEvent::DeclinePrompt, &Env::default());
+        assert!(!s.panels.prompt);
+    }
+
+    #[test]
+    /// A janela de apagar tem o plano ao abrir, e em dia depois de cada
+    /// marcação.
+    fn plano_da_limpeza_em_dia() {
+        let mut s = session(&["a.mp4", "b.mp4"]);
+        let env = Env::default();
+        s.handle(Action::TogglePurgePanel, &env);
+        assert!(s.panels.purge_plan.as_ref().unwrap().is_empty());
+        s.handle(Action::ToggleStatus(crate::curation::Status::Excluir), &env);
+        let plan = s.panels.purge_plan.as_ref().unwrap();
+        assert_eq!(plan.to_delete, [("a.mp4".to_string(), 1_000_000)]);
+        s.handle(Action::TogglePurgePanel, &env);
+        assert_eq!(s.panels.purge_plan, None);
     }
 }

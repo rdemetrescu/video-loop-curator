@@ -20,7 +20,7 @@ use current::{Current, SeamStart};
 use gallery::GalleryRuntime;
 use panels::Panels;
 use projection::{projection_id, Projection};
-use session::{Effect, Env, Session};
+use session::{Effect, Env, Session, WindowEvent};
 use slides::Slides;
 use work::Work;
 
@@ -102,16 +102,30 @@ impl Core {
             .unwrap_or(egui::ViewportId::ROOT)
     }
 
-    /// Aplica uma ação (ver [`Session::handle`]) e depois o que ela pede.
-    fn handle(&mut self, ctx: &egui::Context, action: Action) {
-        let env = Env {
+    /// O que a sessão precisa saber do Core.
+    fn env(&self, action: Option<Action>) -> Env {
+        Env {
             in_seam: self.current.in_seam(),
             copying: self.work.copying(),
             picking_folder: self.folder_pick.is_some(),
             has_catalog: self.catalog.is_some(),
-            selects_many: matches!(action, Action::RevealFiltered) && crate::reveal::selects_many(),
-        };
+            selects_many: matches!(action, Some(Action::RevealFiltered))
+                && crate::reveal::selects_many(),
+            analyzing: self.work.analyzing(),
+        }
+    }
+
+    /// Aplica uma ação (ver [`Session::handle`]) e depois o que ela pede.
+    fn handle(&mut self, ctx: &egui::Context, action: Action) {
+        let env = self.env(Some(action));
         let effects = self.session.handle(action, &env);
+        self.apply(ctx, effects);
+    }
+
+    /// Aplica o que uma janela devolveu (ver [`Session::window`]).
+    fn window(&mut self, ctx: &egui::Context, event: WindowEvent) {
+        let env = self.env(None);
+        let effects = self.session.window(event, &env);
         self.apply(ctx, effects);
     }
 
@@ -146,7 +160,16 @@ impl Core {
                 Effect::ReloadVideo => self.current.reload(),
                 Effect::RestartWatch => self.work.restart_watch(),
                 Effect::RememberFolder(dir) => crate::folder::remember(&dir),
-                Effect::StartAnalysis(from_scratch) => self.start_analysis(from_scratch),
+                Effect::StartAnalysis(from_scratch) => self
+                    .work
+                    .start_analysis(self.session.state.video_dir(), from_scratch),
+                Effect::PlayerSettings => {
+                    let settings = &self.session.settings;
+                    if let Some(player) = self.current.player_mut() {
+                        player.set_decoding(settings.decodificacao);
+                        player.set_smooth(settings.suavizacao);
+                    }
+                }
             }
         }
     }
@@ -315,18 +338,6 @@ impl Core {
         }
     }
 
-    /// `from_scratch`: todos os vídeos de novo (botão "Analisar tudo de novo").
-    fn start_analysis(&mut self, from_scratch: bool) {
-        // Sem pasta, o caminho vazio seria a pasta de onde o app foi aberto
-        if self.work.analyzing() || !self.session.state.has_folder() {
-            return;
-        }
-        self.session.panels.prompt = false;
-        self.session.analysis_error = None;
-        self.work
-            .start_analysis(self.session.state.video_dir(), from_scratch);
-    }
-
     /// O que terminou em segundo plano (veja [`Work::poll`]).
     fn poll_work(&mut self, ctx: &egui::Context) {
         let idle = self.current.player().is_none_or(|p| p.idle());
@@ -360,6 +371,7 @@ impl Core {
     /// do texto e a rolagem da lista de fontes. As cópias só acompanham.
     fn draw_panels(&mut self, ctx: &egui::Context, primary: bool) -> Vec<Action> {
         let mut clicked = Vec::new();
+        let mut events = Vec::new();
         if primary {
             view::pass_close_button(ctx);
         }
@@ -397,15 +409,7 @@ impl Core {
                 primary,
             );
             match event {
-                Some(view::TextPanelEvent::Save) => {
-                    let mut style = self.session.state.style().clone();
-                    style.text = draft.clone();
-                    self.session.state.set_style(style);
-                    open = false;
-                    self.session.panels.text_draft = None;
-                    self.toast(ctx, "Letra salva".to_string());
-                    self.repaint_all(ctx);
-                }
+                Some(view::TextPanelEvent::Save) => events.push(WindowEvent::SaveText),
                 Some(view::TextPanelEvent::Discard) => open = false,
                 None => {}
             }
@@ -443,10 +447,7 @@ impl Core {
                 self.session.state.style(),
                 scroll,
             );
-            if let Some(style) = changed {
-                self.session.state.set_style(style);
-                self.repaint_all(ctx);
-            }
+            events.extend(changed.map(WindowEvent::Style));
         }
         if self.session.panels.is_open(Win::Filters) {
             let analyzing = self.work.analysis_progress();
@@ -454,16 +455,9 @@ impl Core {
             clicked.extend(event);
         }
         if self.session.panels.is_open(Win::Purge) {
-            let (dir, curation) = (
-                self.session.state.video_dir(),
-                self.session.state.curation(),
-            );
-            let plan = self
-                .session
-                .panels
-                .purge_plan
-                .get_or_insert_with(|| crate::curation::plan_purge(dir, curation));
-            clicked.extend(view::draw_purge_panel(ctx, &mut open, plan));
+            if let Some(plan) = &self.session.panels.purge_plan {
+                clicked.extend(view::draw_purge_panel(ctx, &mut open, plan));
+            }
         }
         if self.session.panels.is_open(Win::Settings) {
             let status = view::AnalysisStatus {
@@ -479,34 +473,28 @@ impl Core {
                 &self.session.settings,
                 &status,
             );
-            match event {
-                Some(view::SettingsEvent::Changed(settings)) => {
-                    if let Some(player) = self.current.player_mut() {
-                        player.set_decoding(settings.decodificacao);
-                        player.set_smooth(settings.suavizacao);
-                    }
-                    self.session.settings = settings;
-                    self.save_settings(ctx);
-                    self.repaint_all(ctx);
-                }
-                Some(view::SettingsEvent::AnalyzeNow) => self.start_analysis(false),
-                Some(view::SettingsEvent::AnalyzeAll) => self.start_analysis(true),
-                None => {}
-            }
+            events.extend(event.map(|event| match event {
+                view::SettingsEvent::Changed(settings) => WindowEvent::Settings(settings),
+                view::SettingsEvent::AnalyzeNow => WindowEvent::Analyze {
+                    from_scratch: false,
+                },
+                view::SettingsEvent::AnalyzeAll => WindowEvent::Analyze { from_scratch: true },
+            }));
         }
         if !open {
-            self.session.panels.open = None;
-            self.sync_text_draft(ctx);
+            events.push(WindowEvent::Closed);
         }
         if self.session.panels.prompt {
             match view::draw_analysis_prompt(ctx, self.session.state.unanalyzed_count()) {
-                Some(true) => {
-                    self.session.panels.prompt = false;
-                    self.start_analysis(false);
-                }
-                Some(false) => self.session.panels.prompt = false,
+                Some(true) => events.push(WindowEvent::Analyze {
+                    from_scratch: false,
+                }),
+                Some(false) => events.push(WindowEvent::DeclinePrompt),
                 None => {}
             }
+        }
+        for event in events {
+            self.window(ctx, event);
         }
         // Por último, para ficar por cima da janela que estiver aberta
         if self.session.panels.help {
@@ -581,19 +569,6 @@ impl Core {
             self.session.simulated_exact,
         );
         Some((frame, sim))
-    }
-
-    /// A janela de texto foi fechada sem Ctrl+S (Esc, X, outra janela
-    /// aberta): descarta o rascunho, avisando se havia alteração.
-    fn sync_text_draft(&mut self, ctx: &egui::Context) {
-        if self.session.panels.is_open(Win::Text) {
-            return;
-        }
-        if let Some(draft) = self.session.panels.text_draft.take() {
-            if draft != self.session.state.style().text {
-                self.toast(ctx, "Alteração da letra descartada".to_string());
-            }
-        }
     }
 
     /// Mostra um aviso rápido na janela principal.
@@ -674,13 +649,10 @@ impl Core {
         for a in actions {
             self.handle(ctx, a);
         }
-        self.sync_text_draft(ctx);
         self.sync_peek(ctx);
         self.poll_folder_pick(ctx);
         self.poll_work(ctx);
-        if !self.session.panels.is_open(Win::Fonts) {
-            self.session.panels.font_ui.sample = false;
-        } else if self.session.panels.font_ui.only_favorites {
+        if self.session.panels.is_open(Win::Fonts) && self.session.panels.font_ui.only_favorites {
             // Comparando as preferidas: todas no mesmo tamanho
             let mut style = self.session.state.style().clone();
             if style.size_favorites_like_current() {

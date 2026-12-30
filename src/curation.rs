@@ -203,24 +203,32 @@ impl PurgePlan {
 }
 
 pub fn plan_purge(video_dir: &Path, c: &Curation) -> PurgePlan {
-    // Entradas cujo arquivo já não existe (apagado à mão, renomeado, etc.)
-    let orphans = c
-        .videos
-        .keys()
-        .filter(|n| !video_dir.join(n).is_file())
-        .cloned()
-        .collect();
-    let to_delete = c
-        .videos
-        .iter()
-        .filter(|(n, m)| m.status == Some(Status::Excluir) && video_dir.join(n).is_file())
-        .map(|(n, _)| {
-            let size = fs::metadata(video_dir.join(n))
-                .map(|m| m.len())
-                .unwrap_or(0);
-            (n.clone(), size)
-        })
-        .collect();
+    plan_purge_with(c, |name| file_size(video_dir, name))
+}
+
+/// Tamanho do arquivo `name` da pasta (None: não existe, ou não é um arquivo).
+pub fn file_size(video_dir: &Path, name: &str) -> Option<u64> {
+    fs::metadata(video_dir.join(name))
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+}
+
+/// O plano, com `size` dizendo o tamanho de cada arquivo da pasta (None: não
+/// existe).
+pub fn plan_purge_with(c: &Curation, size: impl Fn(&str) -> Option<u64>) -> PurgePlan {
+    let mut orphans = Vec::new();
+    let mut to_delete = Vec::new();
+    for (name, mark) in &c.videos {
+        match size(name) {
+            // Entradas cujo arquivo já não existe (apagado à mão, renomeado, etc.)
+            None => orphans.push(name.clone()),
+            Some(bytes) if mark.status == Some(Status::Excluir) => {
+                to_delete.push((name.clone(), bytes))
+            }
+            Some(_) => {}
+        }
+    }
     PurgePlan { to_delete, orphans }
 }
 

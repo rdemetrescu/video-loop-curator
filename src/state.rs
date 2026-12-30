@@ -427,8 +427,17 @@ impl AppState {
         &self.video_dir
     }
 
+    #[cfg(test)]
     pub fn curation(&self) -> &Curation {
         &self.curation
+    }
+
+    /// O que a janela de apagar apagaria agora: os vídeos marcados para
+    /// excluir que ainda estão na pasta, e as marcações sem vídeo.
+    pub fn purge_plan(&self) -> crate::curation::PurgePlan {
+        crate::curation::plan_purge_with(&self.curation, |name| {
+            self.store.file_size(&self.video_dir, name)
+        })
     }
 
     /// Troca a análise de cores (ex.: terminou de analisar pela janela de

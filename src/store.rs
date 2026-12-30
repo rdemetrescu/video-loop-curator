@@ -13,6 +13,8 @@ pub trait Store: Send + Sync {
     fn list_videos(&self, dir: &Path) -> Vec<String>;
     /// A pasta já tem um arquivo com este nome.
     fn exists(&self, dir: &Path, name: &str) -> bool;
+    /// Tamanho do arquivo (None: não existe, ou não é um arquivo).
+    fn file_size(&self, dir: &Path, name: &str) -> Option<u64>;
     /// Lê as marcações da pasta (nenhuma, se ela ainda não tem o arquivo).
     fn load_curation(&self, dir: &Path) -> Result<Curation, String>;
     /// Lê a análise da pasta, se ela já foi analisada.
@@ -33,6 +35,10 @@ impl Store for Disk {
 
     fn exists(&self, dir: &Path, name: &str) -> bool {
         dir.join(name).exists()
+    }
+
+    fn file_size(&self, dir: &Path, name: &str) -> Option<u64> {
+        curation::file_size(dir, name)
     }
 
     fn load_curation(&self, dir: &Path) -> Result<Curation, String> {
@@ -116,6 +122,11 @@ impl Store for Memory {
         self.folders
             .get(dir)
             .is_some_and(|v| v.iter().any(|n| n == name))
+    }
+
+    /// Os vídeos da pasta têm 1 MB cada.
+    fn file_size(&self, dir: &Path, name: &str) -> Option<u64> {
+        self.exists(dir, name).then_some(1_000_000)
     }
 
     fn load_curation(&self, dir: &Path) -> Result<Curation, String> {
