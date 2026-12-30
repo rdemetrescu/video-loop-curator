@@ -721,7 +721,9 @@ pub fn draw_focus_ring(ctx: &egui::Context) {
     let Some(id) = ctx.memory(|m| m.focused()) else {
         return;
     };
-    if ctx.text_edit_focused() {
+    // No título e no X o foco só passa (ver `skip_close_button`): sem o
+    // contorno, que piscaria
+    if ctx.text_edit_focused() || in_title_bar(ctx, id) {
         return;
     }
     let Some(resp) = ctx.read_response(id) else {
@@ -757,19 +759,8 @@ pub fn skip_close_button(ctx: &egui::Context) {
     ) {
         return;
     }
-    let Some(resp) = ctx.read_response(id) else {
-        return;
-    };
-    let window_id = resp.layer_id.id;
-    let Some(window) = ctx.memory(|m| m.area_rect(window_id)) else {
-        return;
-    };
-    let close = resp.rect.width() <= CLOSE_BUTTON_ZONE
-        && resp.rect.right() >= window.right() - CLOSE_BUTTON_ZONE
-        && resp.rect.top() <= window.top() + CLOSE_BUTTON_ZONE;
-    let title = id == window_id.with("__title_click");
     let skips = ctx.data(|d| d.get_temp::<usize>(skips_id())).unwrap_or(0);
-    if resp.layer_id.order != egui::Order::Middle || !(close || title) {
+    if !in_title_bar(ctx, id) {
         ctx.data_mut(|d| d.remove::<usize>(skips_id()));
     } else if skips >= MAX_SKIPS {
         ctx.data_mut(|d| d.remove::<usize>(skips_id()));
@@ -781,6 +772,22 @@ pub fn skip_close_button(ctx: &egui::Context) {
         });
         ctx.request_repaint();
     }
+}
+
+/// O controle `id` é o título de uma janela ou o X de fechar dela.
+fn in_title_bar(ctx: &egui::Context, id: egui::Id) -> bool {
+    let Some(resp) = ctx.read_response(id) else {
+        return false;
+    };
+    let window_id = resp.layer_id.id;
+    let Some(window) = ctx.memory(|m| m.area_rect(window_id)) else {
+        return false;
+    };
+    let close = resp.rect.width() <= CLOSE_BUTTON_ZONE
+        && resp.rect.right() >= window.right() - CLOSE_BUTTON_ZONE
+        && resp.rect.top() <= window.top() + CLOSE_BUTTON_ZONE;
+    let title = id == window_id.with("__title_click");
+    resp.layer_id.order == egui::Order::Middle && (close || title)
 }
 
 /// Quantos controles do título (ele e o X) o Tab pula seguidos, no máximo.
@@ -811,9 +818,11 @@ pub fn focus_clicked_control(ctx: &egui::Context) {
     let Some(id) = ctx.interaction_snapshot(|s| s.clicked) else {
         return;
     };
+    // O título (arrastado) e o X não ficam com o foco
     let in_window = ctx
         .read_response(id)
-        .is_some_and(|r| r.sense.is_focusable() && r.layer_id.order == egui::Order::Middle);
+        .is_some_and(|r| r.sense.is_focusable() && r.layer_id.order == egui::Order::Middle)
+        && !in_title_bar(ctx, id);
     if in_window {
         ctx.memory_mut(|m| m.request_focus(id));
     }
@@ -1232,8 +1241,26 @@ mod keyboard_tests {
             true,
         );
         h.run();
+        // O contorno amarelo do foco, entre o que foi desenhado
+        let ring = |h: &Harness<bool>| {
+            h.output().shapes.iter().any(|c| {
+                matches!(&c.shape, egui::epaint::Shape::Rect(r)
+                    if r.stroke.color == YELLOW && r.stroke.width == FOCUS_RING_WIDTH)
+            })
+        };
         for _ in 0..3 {
-            h.key_press(Key::Tab);
+            h.event(egui::Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            // Nem por um quadro o contorno aparece no título
+            for _ in 0..4 {
+                h.step();
+                assert!(!ring(&h));
+            }
             // Antes, não parava de redesenhar (o foco pulava a cada quadro)
             h.run();
             assert_eq!(h.ctx.memory(|m| m.focused()), None);
