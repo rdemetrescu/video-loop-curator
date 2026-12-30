@@ -292,7 +292,7 @@ impl Core {
             Action::StartSearch => {
                 // A busca de antes fica guardada para o Esc voltar a ela
                 self.panels.close_all();
-                self.search_before = self.state.name_filter().map(str::to_string);
+                self.search_before = self.state.filters().name().map(str::to_string);
                 // Uma busca já ligada vem selecionada, como no intervalo
                 let now = self.search_before.clone().unwrap_or_default();
                 self.set_menu(ctx, view::Menu::Search(view::TextField::with(now)));
@@ -322,14 +322,14 @@ impl Core {
                 }
                 if search && !matches!(action, Action::FieldCursor(_)) {
                     let text = field.text.clone();
-                    self.state.set_name_filter(Some(text));
+                    self.state.change_filters(|f| f.set_name(Some(text)));
                 }
                 self.repaint_all(ctx);
             }
             Action::SearchConfirm => self.set_menu(ctx, view::Menu::None),
             Action::SearchCancel => {
                 let before = self.search_before.take();
-                self.state.set_name_filter(before);
+                self.state.change_filters(|f| f.set_name(before));
                 self.set_menu(ctx, view::Menu::None);
             }
             Action::IntervalConfirm => {
@@ -486,31 +486,9 @@ impl Core {
                 | Action::SetLoopFilter(_)
                 | Action::SetColorFilter(_)
         ) {
-            let msg = self.filter_summary();
+            let msg = self.state.filters().summary(self.state.position().1);
             self.toast(ctx, msg);
             self.repaint_all(ctx);
-        }
-    }
-
-    /// "Favoritos · Fundos · Cor: Azul (12 vídeos)" ou "Todos os vídeos (78)".
-    fn filter_summary(&self) -> String {
-        let (_, total) = self.state.position();
-        if !self.state.filtering() {
-            return format!("Todos os vídeos ({})", total);
-        }
-        let parts: Vec<String> = self
-            .state
-            .active_filters()
-            .into_iter()
-            .map(|(label, value)| match label {
-                Some(label) => format!("{label} {value}"),
-                None => value,
-            })
-            .collect();
-        match total {
-            0 => format!("{}: nenhum vídeo", parts.join(" · ")),
-            1 => format!("{} (1 vídeo)", parts.join(" · ")),
-            n => format!("{} ({} vídeos)", parts.join(" · "), n),
         }
     }
 
@@ -925,18 +903,13 @@ impl Core {
         self.toast(ctx, msg);
     }
 
-    /// Abre de novo a pasta `dir` (depois de gravar ou apagar vídeos), com o
-    /// mesmo filtro de cor, se ele ainda existir, e no primeiro de `prefer`
-    /// que estiver na lista e passar pelos filtros.
+    /// Abre de novo a pasta `dir` (depois de gravar ou apagar vídeos), com os
+    /// mesmos filtros (o de cor, se ele ainda existir), e no primeiro de
+    /// `prefer` que estiver na lista e passar pelos filtros.
     fn reload_folder(&mut self, ctx: &egui::Context, dir: PathBuf, prefer: &[&str]) {
-        let filter = self.state.color_filter().map(str::to_string);
+        let filters = self.state.filters().clone();
         self.open_folder(ctx, dir);
-        if filter
-            .as_ref()
-            .is_some_and(|f| self.state.color_groups().iter().any(|(g, _)| g == f))
-        {
-            self.state.set_color_filter(filter);
-        }
+        self.state.restore_filters(filters);
         for name in prefer {
             self.state.select_name(name);
             if self.state.current_name() == Some(*name) {

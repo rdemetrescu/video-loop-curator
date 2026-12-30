@@ -550,7 +550,9 @@ Os filtros ligados aparecem no rodapé e **Shift+F** desliga todos. Trocar
 qualquer filtro volta para o primeiro vídeo da lista (1/N). Ao marcar um
 vídeo que sai do filtro (por exemplo, favoritar com "não avaliados"), ele
 continua na tela até você passar para o próximo; na galeria, a seleção vai
-direto para o vizinho.
+direto para o vizinho. Trocar de pasta (Ctrl+O) desliga todos os filtros e
+a busca; depois de Shift+C, Shift+S e Shift+X, que recarregam a mesma pasta,
+eles continuam.
 
 ## Cores dos vídeos
 

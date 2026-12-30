@@ -4,7 +4,7 @@
 
 use crate::analysis::{self, Analysis, LoopCut, VideoAnalysis};
 use crate::curation::{Curation, Mark, Status};
-use crate::filters::cycle;
+use crate::filters::{cycle, FilterSet, Video};
 use crate::store::Store;
 use crate::style::LyricsStyle;
 use std::path::PathBuf;
@@ -188,33 +188,6 @@ pub enum CursorMove {
     End,
 }
 
-/// Texto para comparar nomes sem ligar para maiúsculas e acentos: "Música"
-/// e "musica" ficam iguais.
-pub fn fold(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
-            c => c,
-        })
-        .collect()
-}
-
-/// Os filtros ligados (ou como ficariam, para contar os vídeos de cada opção).
-#[derive(Clone, Copy)]
-struct Filters<'a> {
-    rating: RatingFilter,
-    kind: KindFilter,
-    loop_: LoopFilter,
-    color: Option<&'a str>,
-}
-
 #[derive(Clone)]
 pub struct AppState {
     store: Arc<dyn Store>,
@@ -232,12 +205,8 @@ pub struct AppState {
     style: LyricsStyle,
     /// Cores dos vídeos (`--analisar`), se já analisadas.
     analysis: Option<Analysis>,
-    /// Grupo de cor filtrado (janela de filtros): ← → só passam pelos vídeos
-    /// dele.
-    color_filter: Option<String>,
-    rating_filter: RatingFilter,
-    kind_filter: KindFilter,
-    loop_filter: LoopFilter,
+    /// Os filtros ligados: ← → só passam pelos vídeos que passam neles.
+    filters: FilterSet,
     /// Galeria aberta (G).
     gallery: bool,
     /// O vídeo foi aberto pela galeria (Enter): Esc volta para ela.
@@ -249,9 +218,6 @@ pub struct AppState {
     /// Nenhum vídeo atual: um filtro trocado não deixou passar nenhum (a tela
     /// fica preta, sem os dados do vídeo de antes). Escolher um vídeo desfaz.
     no_current: bool,
-    /// Busca pelo nome (/): o texto digitado. Vale junto com os outros
-    /// filtros, sem ligar para maiúsculas e acentos.
-    name_filter: Option<String>,
 }
 
 impl AppState {
@@ -336,16 +302,12 @@ impl AppState {
             error: None,
             style: LyricsStyle::default(),
             analysis: None,
-            color_filter: None,
-            rating_filter: RatingFilter::All,
-            kind_filter: KindFilter::All,
-            loop_filter: LoopFilter::All,
+            filters: FilterSet::default(),
             gallery: false,
             from_gallery: false,
             grid: DEFAULT_GRID,
             lyrics_hidden: false,
             no_current: false,
-            name_filter: None,
         }
     }
 
@@ -384,7 +346,7 @@ impl AppState {
         self.video_dir = video_dir;
         self.curation = curation;
         self.analysis = analysis;
-        self.color_filter = None;
+        self.filters = FilterSet::default();
         self.idx = 0;
         self.error = None;
         self.from_gallery = false;
@@ -453,15 +415,11 @@ impl AppState {
     /// cores). Um filtro que não existe mais é desligado.
     pub fn set_analysis(&mut self, analysis: Analysis) {
         self.analysis = Some(analysis);
-        let filter = self.color_filter.take();
-        let still = filter
-            .as_ref()
-            .is_some_and(|f| self.color_groups().iter().any(|(g, _)| g == f));
-        if still {
-            // O filtro continua o mesmo: fica no vídeo atual
-            self.color_filter = filter;
-        } else if filter.is_some() {
-            self.set_color_filter(None);
+        // O filtro de cor continua se o grupo ainda existe (fica no vídeo
+        // atual); se não, sai
+        let groups = self.color_groups();
+        if self.filters.drop_missing_color(&groups) {
+            self.after_filter_change();
         }
     }
 
@@ -508,10 +466,6 @@ impl AppState {
         self.analysis.is_some()
     }
 
-    pub fn color_filter(&self) -> Option<&str> {
-        self.color_filter.as_deref()
-    }
-
     /// Cores do vídeo atual, se analisadas.
     pub fn current_colors(&self) -> Option<&VideoAnalysis> {
         self.video_analysis(self.current_name()?)
@@ -546,113 +500,51 @@ impl AppState {
 
     /// O vídeo `i` passa por todos os filtros.
     fn visible(&self, i: usize) -> bool {
-        self.passes(i, self.filters_probe())
+        self.passes(i, &self.filters)
     }
 
-    /// A busca pelo nome ligada (o texto digitado).
-    pub fn name_filter(&self) -> Option<&str> {
-        self.name_filter.as_deref()
+    /// Os filtros ligados.
+    pub fn filters(&self) -> &FilterSet {
+        &self.filters
     }
 
-    /// Liga (ou, vazia, desliga) a busca pelo nome e vai para o primeiro
-    /// vídeo que passa.
-    pub fn set_name_filter(&mut self, text: Option<String>) {
-        self.name_filter = text.filter(|t| !t.trim().is_empty());
+    /// Troca os filtros e vai para o primeiro vídeo que passa.
+    pub fn change_filters(&mut self, change: impl FnOnce(&mut FilterSet)) {
+        change(&mut self.filters);
         self.after_filter_change();
     }
 
-    pub fn rating_filter(&self) -> RatingFilter {
-        self.rating_filter
+    /// Volta a estes filtros (a pasta foi recarregada): o de cor só se o
+    /// grupo dele ainda existe.
+    pub fn restore_filters(&mut self, mut filters: FilterSet) {
+        filters.drop_missing_color(&self.color_groups());
+        self.change_filters(|f| *f = filters);
     }
 
-    pub fn kind_filter(&self) -> KindFilter {
-        self.kind_filter
+    /// Quantos vídeos passariam com os filtros mudados por `change` (para
+    /// mostrar ao lado de cada opção da janela de filtros).
+    pub fn count_with(&self, change: impl FnOnce(&mut FilterSet)) -> usize {
+        let mut probe = self.filters.clone();
+        change(&mut probe);
+        (0..self.videos.len())
+            .filter(|i| self.passes(*i, &probe))
+            .count()
     }
 
-    pub fn loop_filter(&self) -> LoopFilter {
-        self.loop_filter
-    }
-
-    /// Algum filtro ligado.
-    pub fn filtering(&self) -> bool {
-        self.name_filter.is_some()
-            || self.color_filter.is_some()
-            || self.rating_filter != RatingFilter::All
-            || self.kind_filter != KindFilter::All
-            || self.loop_filter != LoopFilter::All
-    }
-
-    /// Os filtros ligados, para mostrar: (rótulo, valor). Só a cor e a busca
-    /// têm rótulo; os outros valores se explicam sozinhos.
-    pub fn active_filters(&self) -> Vec<(Option<&'static str>, String)> {
-        let mut active = Vec::new();
-        if self.rating_filter != RatingFilter::All {
-            active.push((None, self.rating_filter.label().to_string()));
-        }
-        if self.kind_filter != KindFilter::All {
-            active.push((None, self.kind_filter.label().to_string()));
-        }
-        if self.loop_filter != LoopFilter::All {
-            active.push((None, self.loop_filter.label().to_string()));
-        }
-        if let Some(group) = &self.color_filter {
-            active.push((Some("Cor:"), group.clone()));
-        }
-        if let Some(name) = &self.name_filter {
-            active.push((Some("Nome:"), name.clone()));
-        }
-        active
-    }
-
-    /// Quantos vídeos passariam com este filtro de avaliação (e os outros
-    /// como estão).
-    pub fn count_with_rating(&self, f: RatingFilter) -> usize {
-        let mut probe = self.filters_probe();
-        probe.rating = f;
-        self.count_with(probe)
-    }
-
-    pub fn count_with_kind(&self, f: KindFilter) -> usize {
-        let mut probe = self.filters_probe();
-        probe.kind = f;
-        self.count_with(probe)
-    }
-
-    pub fn count_with_loop(&self, f: LoopFilter) -> usize {
-        let mut probe = self.filters_probe();
-        probe.loop_ = f;
-        self.count_with(probe)
-    }
-
-    fn filters_probe(&self) -> Filters<'_> {
-        Filters {
-            rating: self.rating_filter,
-            kind: self.kind_filter,
-            loop_: self.loop_filter,
-            color: self.color_filter.as_deref(),
+    /// O que os filtros olham no vídeo `i`.
+    fn video(&self, i: usize) -> Video<'_> {
+        let name = &self.videos[i];
+        Video {
+            name,
+            mark: self.curation.mark_ref(name),
+            loop_cut: self.loop_cut(name),
+            family: self.family_of(i),
         }
     }
 
     /// O vídeo `i` passa pelos filtros `f`.
-    fn passes(&self, i: usize, f: Filters) -> bool {
-        let mark = self.curation.mark_ref(&self.videos[i]);
-        self.name_filter
-            .as_ref()
-            .is_none_or(|n| fold(&self.videos[i]).contains(&fold(n)))
-            && f.rating.passes(mark)
-            && f.kind.passes(mark)
-            && (f.loop_ == LoopFilter::All
-                || self
-                    .videos
-                    .get(i)
-                    .is_some_and(|n| f.loop_.passes(self.loop_cut(n))))
-            && f.color.is_none_or(|c| self.family_of(i) == Some(c))
-    }
-
-    fn count_with(&self, f: Filters) -> usize {
-        (0..self.videos.len())
-            .filter(|i| self.passes(*i, f))
-            .count()
+    fn passes(&self, i: usize, f: &FilterSet) -> bool {
+        f.passes(&self.video(i))
     }
 
     /// Filtro trocado: vai para o primeiro vídeo que passa. Se nenhum passa,
@@ -677,29 +569,12 @@ impl AppState {
     /// para o menor, com quantos vídeos cada uma mostraria (com os filtros de
     /// avaliação, tipo e emenda como estão).
     pub fn color_options(&self) -> Vec<(Option<String>, usize)> {
-        let probe = self.filters_probe();
-        let mut options = vec![(
-            None,
-            self.count_with(Filters {
-                color: None,
-                ..probe
-            }),
-        )];
+        let mut options = vec![(None, self.count_with(|f| f.color = None))];
         options.extend(self.color_groups().into_iter().map(|(g, _)| {
-            let n = self.count_with(Filters {
-                color: Some(&g),
-                ..probe
-            });
+            let n = self.count_with(|f| f.color = Some(g.clone()));
             (Some(g), n)
         }));
         options
-    }
-
-    /// Filtra pelo grupo de cor (None = todas). Se o vídeo atual não é do
-    /// grupo, vai para o próximo que é.
-    pub fn set_color_filter(&mut self, filter: Option<String>) {
-        self.color_filter = filter;
-        self.after_filter_change();
     }
 
     /// (posição do vídeo atual, total) entre os vídeos que passam pelo filtro.
@@ -1008,40 +883,22 @@ impl AppState {
                 }
             }
             Action::ToggleLyrics => self.lyrics_hidden = !self.lyrics_hidden,
-            Action::ClearFilters => {
-                self.name_filter = None;
-                self.rating_filter = RatingFilter::All;
-                self.kind_filter = KindFilter::All;
-                self.loop_filter = LoopFilter::All;
-                self.set_color_filter(None);
-            }
+            Action::ClearFilters => self.change_filters(|f| *f = FilterSet::default()),
             Action::CycleRatingFilter => {
-                self.rating_filter = cycle(&RatingFilter::ALL, self.rating_filter);
-                self.after_filter_change();
+                self.change_filters(|f| f.rating = cycle(&RatingFilter::ALL, f.rating))
             }
             Action::CycleKindFilter => {
-                self.kind_filter = cycle(&KindFilter::ALL, self.kind_filter);
-                self.after_filter_change();
-            }
-            Action::SetRatingFilter(f) => {
-                self.rating_filter = f;
-                self.after_filter_change();
-            }
-            Action::SetKindFilter(f) => {
-                self.kind_filter = f;
-                self.after_filter_change();
+                self.change_filters(|f| f.kind = cycle(&KindFilter::ALL, f.kind))
             }
             Action::CycleLoopFilter => {
-                self.loop_filter = cycle(&LoopFilter::ALL, self.loop_filter);
-                self.after_filter_change();
+                self.change_filters(|f| f.loop_ = cycle(&LoopFilter::ALL, f.loop_))
             }
-            Action::SetLoopFilter(f) => {
-                self.loop_filter = f;
-                self.after_filter_change();
-            }
+            Action::SetRatingFilter(r) => self.change_filters(|f| f.rating = r),
+            Action::SetKindFilter(k) => self.change_filters(|f| f.kind = k),
+            Action::SetLoopFilter(l) => self.change_filters(|f| f.loop_ = l),
             Action::SetColorFilter(i) => {
-                if let Some((filter, _)) = self.color_options().get(i).cloned() {
-                    self.set_color_filter(filter);
+                if let Some((color, _)) = self.color_options().get(i).cloned() {
+                    self.change_filters(|f| f.color = color);
                 }
             }
         }
@@ -1069,19 +926,18 @@ mod tests {
 
     #[test]
     fn busca_pelo_nome() {
-        assert_eq!(fold("Música ÁGUA"), "musica agua");
         let (mut s, _) = with(&["a.mp4", "b.mov", "c.webm", "Céu Estrelado.mp4"]);
-        s.set_name_filter(Some("CEU".into()));
+        s.change_filters(|f| f.set_name(Some("CEU".into())));
         assert_eq!(s.current_name(), Some("Céu Estrelado.mp4"));
         assert_eq!(s.position(), (0, 1));
-        assert!(s.filtering());
-        s.set_name_filter(Some("MP4".into())); // a.mp4 e o do céu
+        assert!(s.filters().is_active());
+        s.change_filters(|f| f.set_name(Some("MP4".into()))); // a.mp4 e o do céu
         assert_eq!(s.position().1, 2);
-        s.set_name_filter(Some("  ".into())); // só espaços: desliga
-        assert_eq!(s.name_filter(), None);
-        s.set_name_filter(Some("ceu".into()));
+        s.change_filters(|f| f.set_name(Some("  ".into()))); // só espaços: desliga
+        assert_eq!(s.filters().name(), None);
+        s.change_filters(|f| f.set_name(Some("ceu".into())));
         s.apply(Action::ClearFilters);
-        assert_eq!(s.name_filter(), None);
+        assert_eq!(s.filters().name(), None);
         assert_eq!(s.position().1, 4);
     }
 
@@ -1106,8 +962,8 @@ mod tests {
         assert_eq!(s.loop_cut("b.mov"), LoopCut::Cut(15.0));
         assert_eq!(s.loop_cut("a.mp4"), LoopCut::Smooth);
         assert_eq!(s.loop_cut("c.webm"), LoopCut::Unmeasured);
-        assert_eq!(s.count_with_loop(LoopFilter::Cut), 1);
-        assert_eq!(s.count_with_loop(LoopFilter::Smooth), 1);
+        assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Cut), 1);
+        assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Smooth), 1);
 
         s.apply(Action::CycleLoopFilter); // com corte
         assert_eq!(s.current_name(), Some("b.mov"));
@@ -1116,11 +972,11 @@ mod tests {
         // Contador: o corte na volta é esperado
         s.apply(Action::ToggleTagNamed(TAG_CONTADOR));
         assert_eq!(s.loop_cut("b.mov"), LoopCut::Smooth);
-        assert_eq!(s.count_with_loop(LoopFilter::Cut), 0);
-        assert_eq!(s.count_with_loop(LoopFilter::Smooth), 2);
+        assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Cut), 0);
+        assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Smooth), 2);
 
         s.apply(Action::ClearFilters);
-        assert_eq!(s.loop_filter(), LoopFilter::All);
+        assert_eq!(s.filters().loop_, LoopFilter::All);
     }
 
     #[test]
@@ -1144,24 +1000,24 @@ mod tests {
 
         s.next();
         s.next(); // c (Azul)
-        s.set_color_filter(Some("Azul".into()));
-        assert_eq!(s.color_filter(), Some("Azul"));
+        s.change_filters(|f| f.color = Some("Azul".into()));
+        assert_eq!(s.filters().color.as_deref(), Some("Azul"));
         assert_eq!(s.current_name(), Some("a.mp4"));
         assert_eq!(s.position(), (0, 2));
         s.next(); // pula o b
         assert_eq!(s.current_name(), Some("c.webm"));
 
-        s.set_color_filter(Some("Laranja".into()));
+        s.change_filters(|f| f.color = Some("Laranja".into()));
         assert_eq!(s.current_name(), Some("b.mov"));
 
-        s.set_color_filter(None); // todas
+        s.change_filters(|f| f.color = None); // todas
         assert_eq!(s.position(), (0, 3));
 
-        s.set_color_filter(Some("Laranja".into()));
+        s.change_filters(|f| f.color = Some("Laranja".into()));
         assert_eq!(s.current_name(), Some("b.mov"));
 
         // Análise refeita com o mesmo filtro: fica no vídeo atual
-        s.set_color_filter(Some("Azul".into()));
+        s.change_filters(|f| f.color = Some("Azul".into()));
         s.next(); // c
         let mut again = Analysis::default();
         again.videos.insert("a.mp4".into(), color("Azul"));
@@ -1172,21 +1028,33 @@ mod tests {
     }
 
     #[test]
-    fn trocar_de_pasta_mantem_a_exibicao_e_a_busca() {
+    fn trocar_de_pasta_mantem_a_exibicao_e_limpa_os_filtros() {
         let store = Arc::new(Memory::default().folder("um", ABC).folder("dois", ABC));
         let mut s = AppState::new(store, "um".into(), Curation::default());
         s.apply(Action::ToggleFill);
         s.apply(Action::ToggleLyrics);
         s.apply(Action::GridZoom(1));
-        s.set_name_filter(Some("b".into()));
-        s.set_color_filter(Some("Azul".into()));
+        s.change_filters(|f| f.set_name(Some("b".into())));
+        s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
         let grid = s.grid();
         s.change_folder("dois".into(), Curation::default(), None);
         assert_eq!(s.video_dir(), PathBuf::from("dois"));
         assert!(!s.fill() && s.lyrics_hidden());
         assert_eq!(s.grid(), grid);
-        assert_eq!(s.name_filter(), Some("b"));
-        assert_eq!(s.color_filter(), None);
+        assert!(!s.filters().is_active());
+        assert_eq!(s.current_name(), Some("a.mp4"));
+    }
+
+    #[test]
+    fn recarregar_a_pasta_mantem_os_filtros() {
+        let mut s = abc();
+        s.change_filters(|f| f.set_name(Some("b".into())));
+        let mut filters = s.filters().clone();
+        filters.color = Some("Azul".into()); // sem análise: o grupo não existe
+        s.change_folder("pasta".into(), Curation::default(), None);
+        s.restore_filters(filters);
+        assert_eq!(s.filters().name(), Some("b"));
+        assert_eq!(s.filters().color, None);
         assert_eq!(s.current_name(), Some("b.mov"));
     }
 
@@ -1292,10 +1160,10 @@ mod tests {
         assert_eq!(s.current_name(), Some("c.webm"));
 
         s.apply(Action::CycleRatingFilter); // favoritos: vai para o a
-        assert_eq!(s.rating_filter(), RatingFilter::Selected);
+        assert_eq!(s.filters().rating, RatingFilter::Selected);
         assert_eq!(s.current_name(), Some("a.mp4"));
         assert_eq!(s.position(), (0, 1));
-        assert_eq!(s.count_with_rating(RatingFilter::Unrated), 1);
+        assert_eq!(s.count_with(|f| f.rating = RatingFilter::Unrated), 1);
 
         s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
         assert_eq!(s.current_name(), Some("c.webm"));
@@ -1316,12 +1184,12 @@ mod tests {
         s.apply(Action::ClearFilters);
         s.apply(Action::CycleKindFilter); // fundos
         s.apply(Action::CycleKindFilter); // contadores
-        assert_eq!(s.kind_filter(), KindFilter::Counters);
+        assert_eq!(s.filters().kind, KindFilter::Counters);
         assert_eq!(s.current_name(), Some("b.mov"));
-        assert_eq!(s.count_with_kind(KindFilter::Backgrounds), 2);
+        assert_eq!(s.count_with(|f| f.kind = KindFilter::Backgrounds), 2);
         s.apply(Action::CycleKindFilter); // volta a todos
-        assert_eq!(s.kind_filter(), KindFilter::All);
-        assert!(!s.filtering());
+        assert_eq!(s.filters().kind, KindFilter::All);
+        assert!(!s.filters().is_active());
     }
 
     #[test]

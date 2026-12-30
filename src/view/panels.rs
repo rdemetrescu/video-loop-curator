@@ -403,12 +403,12 @@ pub fn draw_filter_panel(
             let mut set = |action| event = Some(action);
             section_title(ui, "Avaliação", Some("a"));
             let rating =
-                |f: RatingFilter| format!("{} ({})", f.label(), state.count_with_rating(f));
+                |f: RatingFilter| format!("{} ({})", f.label(), state.count_with(|s| s.rating = f));
             if let Some(f) = choice(
                 ui,
                 "Avaliação",
                 &RatingFilter::ALL,
-                state.rating_filter(),
+                state.filters().rating,
                 rating,
                 OptionsLook::Chips,
             ) {
@@ -416,12 +416,13 @@ pub fn draw_filter_panel(
             }
             ui.add_space(SECTION_GAP);
             section_title(ui, "Tipo", Some("t"));
-            let kind = |f: KindFilter| format!("{} ({})", f.label(), state.count_with_kind(f));
+            let kind =
+                |f: KindFilter| format!("{} ({})", f.label(), state.count_with(|s| s.kind = f));
             if let Some(f) = choice(
                 ui,
                 "Tipo",
                 &KindFilter::ALL,
-                state.kind_filter(),
+                state.filters().kind,
                 kind,
                 OptionsLook::Chips,
             ) {
@@ -429,12 +430,13 @@ pub fn draw_filter_panel(
             }
             ui.add_space(SECTION_GAP);
             section_title(ui, "Emenda do loop", Some("l"));
-            let seam = |f: LoopFilter| format!("{} ({})", f.label(), state.count_with_loop(f));
+            let seam =
+                |f: LoopFilter| format!("{} ({})", f.label(), state.count_with(|s| s.loop_ = f));
             if let Some(f) = choice(
                 ui,
                 "Emenda do loop",
                 &LoopFilter::ALL,
-                state.loop_filter(),
+                state.filters().loop_,
                 seam,
                 OptionsLook::Chips,
             ) {
@@ -444,7 +446,7 @@ pub fn draw_filter_panel(
             section_title(ui, "Cor", Some("↑ ↓"));
             if state.has_analysis() {
                 let options = state.color_options();
-                let current = state.color_filter();
+                let current = state.filters().color.as_deref();
                 let selected = options.iter().position(|(o, _)| o.as_deref() == current);
                 let out = ListBox::new("Cor", options.len(), selected)
                     .default_focus()

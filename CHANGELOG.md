@@ -12,13 +12,18 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
   fechar a janela.
 - Na janela de monitores, ligar a tela simulada e trocar o tamanho dela na
   projeção mostram o mesmo aviso das teclas v e r.
+- Trocar de pasta (Ctrl+O) desliga todos os filtros e a busca (antes, só o
+  filtro de cor): a pasta nova começa mostrando todos os vídeos.
+- O `--help` mostra as mesmas teclas da janela de atalhos (?), sempre em dia
+  com o app.
 
 ### Correções
 
 - Apagar os excluídos (Shift+X) não trava mais a tela enquanto os vídeos vão
   para a lixeira, e marcar um vídeo nesse meio-tempo não perde a marcação.
-- O tamanho original (s) e a busca pelo nome (/) continuam ligados ao trocar
-  de pasta e depois de Shift+C, Shift+S e Shift+X (antes, voltavam ao padrão).
+- O tamanho original (s) continua ligado ao trocar de pasta, e os filtros e
+  a busca pelo nome (/) continuam depois de Shift+C, Shift+S e Shift+X (antes,
+  voltavam ao padrão).
 - Na projeção, no modo só vídeo, o mouse aparece na pergunta "Analisar os
   vídeos?" e na tela de boas-vindas (antes, ficava escondido).
 - Se não der para gravar as configurações (por uma tecla como v ou p, ou na

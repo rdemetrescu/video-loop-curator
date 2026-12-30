@@ -204,7 +204,7 @@ pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, info: &VideoInfo, vi
         });
     // Os filtros ligados: só a borda laranja, para chamar a atenção sem
     // parecer um alerta (os alertas laranja são cheios)
-    for (label, value) in state.active_filters() {
+    for (label, value) in state.filters().active() {
         let label = label.map(|l| (l, NOTE_COLOR, false));
         outline_chip(ui, ORANGE, &[label, Some((&value, Color32::WHITE, true))]);
     }
