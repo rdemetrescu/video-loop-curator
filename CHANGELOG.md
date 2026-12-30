@@ -19,6 +19,8 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
 
 ### Correções
 
+- Ctrl+V cola na busca pelo nome (/) e no intervalo dos slides (t i); na
+  busca, sem as quebras de linha de um nome copiado (antes, não colava).
 - Apagar os excluídos (Shift+X) não trava mais a tela enquanto os vídeos vão
   para a lixeira, e marcar um vídeo nesse meio-tempo não perde a marcação.
 - O tamanho original (s) continua ligado ao trocar de pasta, e os filtros e

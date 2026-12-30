@@ -174,7 +174,8 @@ fn menu_actions(i: &egui::InputState, menu: &Menu) -> Vec<Action> {
     let mut out = Vec::new();
     for ev in &i.events {
         match (menu, ev) {
-            (Menu::Interval(..), egui::Event::Text(text)) => {
+            // Digitado ou colado (Ctrl+V)
+            (Menu::Interval(..), egui::Event::Text(text) | egui::Event::Paste(text)) => {
                 for c in text
                     .chars()
                     .filter(|c| c.is_ascii_digit() || *c == ',' || *c == '.')
@@ -183,6 +184,14 @@ fn menu_actions(i: &egui::InputState, menu: &Menu) -> Vec<Action> {
                 }
             }
             (Menu::Search(..), egui::Event::Text(text)) => {
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    out.push(Action::FieldChar(c));
+                }
+            }
+            // Colado: sem as quebras de linha e os espaços das pontas (um
+            // nome copiado do gerenciador de arquivos vem com elas)
+            (Menu::Search(..), egui::Event::Paste(text)) => {
+                let text = text.trim().replace(['\n', '\r', '\t'], " ");
                 for c in text.chars().filter(|c| !c.is_control()) {
                     out.push(Action::FieldChar(c));
                 }
@@ -713,6 +722,38 @@ mod tests {
                 Action::FieldCursor(CursorMove::Left),
                 Action::FieldCursor(CursorMove::End),
                 Action::FieldDelete
+            ]
+        );
+    }
+
+    #[test]
+    fn colando_na_busca_e_no_intervalo() {
+        let search = Menu::Search(TextField::default());
+        let got = actions(
+            vec![egui::Event::Paste(" céu\nazul.mp4\n".into())],
+            Keys::on(Place::Video),
+            &search,
+        );
+        let typed: String = got
+            .iter()
+            .map(|a| match a {
+                Action::FieldChar(c) => *c,
+                _ => '?',
+            })
+            .collect();
+        assert_eq!(typed, "céu azul.mp4");
+        let interval = Menu::Interval(TextField::default());
+        let got = actions(
+            vec![egui::Event::Paste("2,5 s".into())],
+            Keys::on(Place::Video),
+            &interval,
+        );
+        assert_eq!(
+            got,
+            [
+                Action::FieldChar('2'),
+                Action::FieldChar(','),
+                Action::FieldChar('5')
             ]
         );
     }
