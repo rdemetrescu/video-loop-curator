@@ -466,7 +466,7 @@ pub fn draw_filter_panel(
                     event = Some(FilterPanelEvent::Pick(options[i].0.clone()));
                 }
                 ui.add_space(4.0);
-                ui.weak("Shift+F limpa todos os filtros · f ou Esc fecha");
+                ui.weak("← → trocam o vídeo · Shift+F limpa todos os filtros · f ou Esc fecha");
                 ui.separator();
             } else {
                 ui.label("As cores dos vídeos desta pasta ainda não foram analisadas.");

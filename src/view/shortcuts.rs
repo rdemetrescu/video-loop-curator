@@ -295,7 +295,7 @@ pub const SECTIONS: &[Section] = &[
             row(
                 Main,
                 &[bind(Key::F, PLAIN, Action::ToggleFilterPanel)],
-                "Filtros",
+                "Filtros (com a janela aberta, ← → trocam o vídeo)",
             ),
             row(
                 Main,

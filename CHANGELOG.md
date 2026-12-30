@@ -5,6 +5,11 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
 
 ## Próxima versão
 
+### Novidades
+
+- Com a janela de filtros aberta, ← → trocam o vídeo, para ver o que passa
+  pelo filtro sem fechar a janela.
+
 ### Correções
 
 - Apagar os excluídos (Shift+X) não trava mais a tela enquanto os vídeos vão

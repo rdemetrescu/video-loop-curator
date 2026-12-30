@@ -38,6 +38,13 @@ impl Win {
     fn has_main_list(self) -> bool {
         matches!(self, Win::Fonts | Win::Filters)
     }
+
+    /// Teclas que valem para o vídeo atrás, como sem janela: nos filtros,
+    /// ← → trocam de vídeo (para ver o que passa pelo filtro). As opções da
+    /// janela andam com ↑ ↓.
+    fn passes_through(self, key: Key) -> bool {
+        self == Win::Filters && matches!(key, Key::ArrowLeft | Key::ArrowRight)
+    }
 }
 
 /// Menu de teclas aberto (estilo which-key.nvim): a próxima tecla escolhe a
@@ -293,6 +300,7 @@ fn is_navigation(key: Key) -> bool {
 /// Tab, Espaço e Enter ficam com os controles dela (os componentes de
 /// `widgets` as tratam ao desenhar). Aqui só viram ações o Esc, as teclas
 /// que a janela anuncia (a, t, l nos filtros; 1 a 9, v, r nos monitores...),
+/// as que passam para o vídeo (← → nos filtros),
 /// a tecla que abriu a janela (que a fecha), ?/F1 e os atalhos com Ctrl
 /// (os de [`Scope::Everywhere`]).
 /// As outras não fazem nada: não passam para o vídeo atrás.
@@ -308,6 +316,7 @@ pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
             let plain = !ctrl && !m.alt && !m.shift;
             let action = match key {
                 _ if ctrl || m.alt => action_for(Place::Window, key, m, repeat),
+                _ if win.passes_through(key) => action_for(Place::Video, key, m, repeat),
                 Key::Escape if popup => None,
                 Key::Escape => Some(Action::Escape),
                 // Sem nada com foco, a primeira seta entra nos controles
@@ -337,6 +346,12 @@ pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
     if let Some(direction) = enter {
         ctx.memory_mut(|m| m.move_focus(direction));
     }
+    // As que vão para o vídeo saem da fila: o controle com o foco não as vê
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            !matches!(e, egui::Event::Key { key, pressed: true, .. } if win.passes_through(*key))
+        })
+    });
     actions
 }
 
@@ -455,6 +470,20 @@ mod tests {
         let filters = |k| actions(vec![key(k, NONE)], Keys::Window(Win::Filters), &Menu::None);
         assert_eq!(filters(Key::Num1), []);
         assert_eq!(filters(Key::F), [Action::ToggleFilterPanel]);
+        // Nos filtros, ← → trocam o vídeo atrás; nas outras janelas, não
+        assert_eq!(filters(Key::ArrowRight), [Action::Next]);
+        assert_eq!(filters(Key::ArrowLeft), [Action::Prev]);
+        assert_eq!(filters(Key::ArrowDown), []);
+        assert_eq!(monitors(Key::ArrowRight, NONE), []);
+        let held = egui::Event::Key {
+            key: Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: NONE,
+        };
+        let filters_held = actions(vec![held], Keys::Window(Win::Filters), &Menu::None);
+        assert_eq!(filters_held, [Action::Next]);
     }
 
     /// Roda quadros com dois botões, com as teclas de `events` no segundo.
