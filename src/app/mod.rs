@@ -46,7 +46,7 @@ const TOAST_DURATION: Duration = Duration::from_millis(1500);
 struct Core {
     /// O estado que as ações mudam (ver [`Session::handle`]).
     session: Session,
-    player: Option<Player>,
+    /// O erro ao abrir o mpv, se não deu (o app segue sem vídeo).
     player_error: Option<String>,
     /// O vídeo aberto no mpv, o que a tela mostra na troca e o modo emenda.
     current: Current,
@@ -73,12 +73,6 @@ struct Core {
     /// Espiar sempre, como se o Shift estivesse segurado
     /// (`VIDEO_CURATOR_PEEK=1`): para tirar capturas de tela.
     always_peek: bool,
-    /// Tamanho do arquivo do vídeo atual (lido uma vez por vídeo).
-    file_size: Option<(PathBuf, Option<u64>)>,
-    /// Os últimos dados mostrados do vídeo tocando: na troca, continuam até
-    /// o mpv ter os do novo, e aí mudam todos juntos (sem piscar nem misturar
-    /// os dois vídeos).
-    shown_info: Option<VideoInfo>,
 }
 
 /// O `Core` guarda recursos OpenGL e do mpv que não são `Send`. As closures das
@@ -255,7 +249,7 @@ impl Core {
             .projection
             .active
             .then_some(self.session.simulated_exact);
-        let playback_error = self.player.as_ref().and_then(|p| p.last_error());
+        let playback_error = self.current.player().and_then(|p| p.last_error());
         let extra_error = if show_errors {
             self.player_error
                 .as_deref()
@@ -329,7 +323,7 @@ impl Core {
 
     /// O que terminou em segundo plano (veja [`Work::poll`]).
     fn poll_work(&mut self, ctx: &egui::Context) {
-        let idle = self.player.as_ref().is_none_or(|p| p.idle());
+        let idle = self.current.player().is_none_or(|p| p.idle());
         let done = self.work.poll(
             self.session.state.video_dir(),
             self.session.state.video_names(),
@@ -348,9 +342,7 @@ impl Core {
         if self.work.purging() {
             return;
         }
-        if let Some(player) = self.player.as_mut() {
-            player.stop();
-        }
+        self.current.stop();
         self.gallery.release();
         let current = self.session.state.current_name().map(str::to_string);
         self.work
@@ -483,7 +475,7 @@ impl Core {
             );
             match event {
                 Some(view::SettingsEvent::Changed(settings)) => {
-                    if let Some(player) = self.player.as_mut() {
+                    if let Some(player) = self.current.player_mut() {
                         player.set_decoding(settings.decodificacao);
                         player.set_smooth(settings.suavizacao);
                     }
@@ -659,93 +651,32 @@ impl Core {
     /// Na troca de vídeo, o anterior, que a tela continua mostrando até o
     /// mpv abrir o novo (veja [`Current::held`]). None: mostrar o atual.
     fn held_index(&mut self, ctx: &egui::Context) -> Option<usize> {
-        let player = self.player.as_ref().map(|p| p as &dyn current::Playback);
-        let (i, left) = self
-            .current
-            .held(player, &self.session.state, Instant::now())?;
+        let (i, left) = self.current.held(&self.session.state, Instant::now())?;
         ctx.request_repaint_after(left);
         Some(i)
     }
 
-    /// Dados do vídeo atual para a barra. Na galeria o mpv não está tocando
-    /// o selecionado: só o tamanho do arquivo.
+    /// Dados do vídeo atual para a barra (ver [`Current::info`]).
     fn video_info(&mut self, in_gallery: bool) -> VideoInfo {
-        if let Some(p) = self.player.as_ref().filter(|_| !in_gallery) {
-            if !p.measures_fresh() {
-                if let Some(info) = self.shown_info {
-                    return info;
-                }
-            }
-        }
-        let path = self.session.state.current_path();
-        if self.file_size.as_ref().map(|(p, _)| p) != path.as_ref() {
-            self.file_size = path.map(|p| {
-                let bytes = std::fs::metadata(&p).ok().map(|m| m.len());
-                (p, bytes)
-            });
-        }
-        let bytes = self.file_size.as_ref().and_then(|(_, b)| *b);
-        let loop_cut = self
-            .session
-            .state
+        let state = &self.session.state;
+        let probe = state
             .current_name()
-            .and_then(|n| self.session.state.loop_cut(n).ratio());
-        let audio = self
-            .session
-            .state
-            .current_name()
-            .and_then(|n| self.session.state.sound(n));
-        let player = self.player.as_ref().filter(|_| !in_gallery);
-        let probe = match player {
-            Some(p) => p.measures(),
-            // Na galeria, as medidas do ffprobe
-            None => self
-                .session
-                .state
-                .current_name()
-                .and_then(|n| self.gallery.probe(n))
-                .map(|(_, probe)| probe)
-                .unwrap_or_default(),
-        };
-        // A tela entra depois, conforme a janela
-        let info = VideoInfo {
-            loop_cut,
-            audio,
-            ..VideoInfo::measured(probe, bytes, self.session.settings.alerta_bitrate)
-        };
-        if player.is_some() {
-            self.shown_info = Some(info);
-        }
-        info
-    }
-
-    /// Mantém o mpv tocando o vídeo atual na velocidade certa.
-    fn sync_player(&mut self) {
-        if let Some(player) = self.player.as_mut() {
-            let purging = self.work.purging();
-            self.current
-                .sync(player, &self.session.state, purging, Instant::now());
-        }
+            .and_then(|n| self.gallery.probe(n))
+            .map(|(_, probe)| probe);
+        self.current.info(
+            state,
+            in_gallery,
+            probe,
+            self.session.settings.alerta_bitrate,
+        )
     }
 
     /// j: toca a emenda do loop (o fim e o começo do vídeo) e para. Apertado
     /// de novo, toca outra vez.
     fn play_seam(&mut self, ctx: &egui::Context) {
-        let Some(player) = self.player.as_mut() else {
-            return;
-        };
-        if self.current.play_seam(player, Instant::now()) == SeamStart::TooShort {
+        if self.current.play_seam(Instant::now()) == SeamStart::TooShort {
             self.toast(ctx, "Vídeo curto demais para ver a emenda".to_string());
         }
-    }
-
-    /// A barra fina embaixo do vídeo (veja [`Current::progress`]).
-    fn progress(&self) -> Option<view::Progress> {
-        if self.session.state.in_gallery() {
-            return None;
-        }
-        self.current
-            .progress(self.player.as_ref()?, self.session.settings.progresso)
     }
 
     /// Trabalho de cada quadro de uma janela: aplica as ações, mantém o player
@@ -779,11 +710,12 @@ impl Core {
             self.apply(ctx, vec![effect]);
         }
         self.sync_fonts(ctx);
-        if let Some(player) = self.player.as_mut() {
-            self.current.poll_seam(player, Instant::now());
-        }
+        let now = Instant::now();
+        self.current.poll_seam(now);
         self.session.slides.suspend(self.current.in_seam());
-        self.sync_player();
+        // Mantém o mpv tocando o vídeo atual na velocidade certa
+        self.current
+            .sync(&self.session.state, self.work.purging(), now);
         let driver = ctx.viewport_id() == self.driver_id();
         self.gallery
             .sync(ctx, &self.session.state, self.work.purging(), driver);
@@ -792,10 +724,10 @@ impl Core {
         *self.driver.lock().unwrap() = driver;
         let is_driver = ctx.viewport_id() == driver;
 
-        if let (Some(player), Some(frame)) = (self.player.as_mut(), frame.as_deref_mut()) {
+        if let (Some(player), Some(frame)) = (self.current.player_mut(), frame.as_deref_mut()) {
             player.prepare(frame);
         }
-        let video = match self.player.as_mut() {
+        let video = match self.current.player_mut() {
             Some(player) if is_driver => {
                 // A suavização do mpv precisa da frequência da tela que conduz o
                 // vídeo (a do projetor, ao projetar). Sem ela, assume 60 Hz.
@@ -832,7 +764,9 @@ impl Core {
             scene.text = view::FONT_SAMPLE.to_string();
             scene.show_lyrics = true;
         }
-        scene.progress = self.progress();
+        scene.progress = self
+            .current
+            .progress(&self.session.state, self.session.settings.progresso);
         scene
     }
 }
@@ -915,9 +849,8 @@ impl CuratorApp {
                 analysis_check: true,
                 analysis_error: None,
             },
-            player,
             player_error,
-            current: Current::new(Instant::now()),
+            current: Current::new(player, Instant::now()),
             driver,
             gallery: GalleryRuntime::default(),
             catalog: None,
@@ -935,8 +868,6 @@ impl CuratorApp {
             folder_pick: None,
             peek: None,
             always_peek: std::env::var("VIDEO_CURATOR_PEEK").is_ok_and(|v| v == "1"),
-            file_size: None,
-            shown_info: None,
         };
         CuratorApp {
             core: Arc::new(CoreCell(Mutex::new(core))),
@@ -1100,7 +1031,7 @@ impl eframe::App for CuratorApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Libera o mpv e os recursos GL enquanto o contexto ainda está ativo.
-        self.core.lock().player = None;
+        self.core.lock().current.close();
     }
 }
 

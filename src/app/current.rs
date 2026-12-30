@@ -1,12 +1,16 @@
-//! O vídeo atual na tela: qual o mpv abriu, qual a tela mostra durante a
-//! troca (o anterior, até o novo abrir) e o modo emenda (j). O mpv fica atrás
-//! de [`Playback`]; o relógio vem de fora (`now`), para os testes.
+//! O vídeo atual na tela: o mpv, qual vídeo ele abriu, qual a tela mostra
+//! durante a troca (o anterior, até o novo abrir, com os dados dele) e o
+//! modo emenda (j). O mpv fica atrás de [`Playback`] (nos testes, um player
+//! de mentira); o relógio vem de fora (`now`).
 
+use crate::ffmpeg::Probe;
 use crate::player::Player;
 use crate::seam::{Phase, Seam, MIN_DURATION};
+use crate::settings::BitrateAlert;
 use crate::state::AppState;
+use crate::video_info::VideoInfo;
 use crate::view;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Na troca de vídeo, quanto tempo no máximo a tela segura o anterior (para
@@ -25,6 +29,8 @@ pub trait Playback {
     /// As medidas (resolução, quadros por segundo...) já são do vídeo que
     /// está aberto agora.
     fn measures_fresh(&self) -> bool;
+    /// As medidas do vídeo aberto.
+    fn measures(&self) -> Probe;
 }
 
 impl Playback for Player {
@@ -52,6 +58,9 @@ impl Playback for Player {
     fn measures_fresh(&self) -> bool {
         Player::measures_fresh(self)
     }
+    fn measures(&self) -> Probe {
+        Player::measures(self)
+    }
 }
 
 /// O j apertado.
@@ -64,7 +73,9 @@ pub enum SeamStart {
     Unknown,
 }
 
-pub struct Current {
+pub struct Current<P: Playback = Player> {
+    /// O mpv (None: não deu para abrir; o app segue sem vídeo).
+    player: Option<P>,
     /// Índice do vídeo aberto no mpv (None: nenhum).
     loaded: Option<usize>,
     /// Quando ele começou a abrir.
@@ -73,15 +84,46 @@ pub struct Current {
     shown: Option<usize>,
     /// Modo emenda (j) e quando a fase atual começou.
     seam: Option<(Seam, Instant)>,
+    /// Tamanho do arquivo do vídeo atual (lido uma vez por vídeo).
+    file_size: Option<(PathBuf, Option<u64>)>,
+    /// Os últimos dados mostrados do vídeo tocando: na troca, continuam até
+    /// o mpv ter os do novo, e aí mudam todos juntos (sem piscar nem misturar
+    /// os dois vídeos).
+    shown_info: Option<VideoInfo>,
 }
 
-impl Current {
-    pub fn new(now: Instant) -> Self {
+impl<P: Playback> Current<P> {
+    pub fn new(player: Option<P>, now: Instant) -> Self {
         Current {
+            player,
             loaded: None,
             load_started: now,
             shown: None,
             seam: None,
+            file_size: None,
+            shown_info: None,
+        }
+    }
+
+    /// O mpv, para o que é só dele (desenhar o quadro, as configurações de
+    /// vídeo, o último erro).
+    pub fn player(&self) -> Option<&P> {
+        self.player.as_ref()
+    }
+
+    pub fn player_mut(&mut self) -> Option<&mut P> {
+        self.player.as_mut()
+    }
+
+    /// Fecha o mpv (o app está fechando).
+    pub fn close(&mut self) {
+        self.player = None;
+    }
+
+    /// Para o vídeo (a lixeira vai apagar arquivos).
+    pub fn stop(&mut self) {
+        if let Some(p) = self.player.as_mut() {
+            p.stop();
         }
     }
 
@@ -94,13 +136,10 @@ impl Current {
     /// Mantém o player tocando o vídeo atual na velocidade certa. Com a
     /// galeria aberta, ele fica parado (e não troca de arquivo a cada passo
     /// pela grade); com `purging` (a lixeira rodando), nada abre.
-    pub fn sync(
-        &mut self,
-        player: &mut dyn Playback,
-        state: &AppState,
-        purging: bool,
-        now: Instant,
-    ) {
+    pub fn sync(&mut self, state: &AppState, purging: bool, now: Instant) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
         if state.in_gallery() {
             self.seam = None;
         }
@@ -130,16 +169,11 @@ impl Current {
     /// player abrir o novo: aí contador, nome, dados e imagem mudam juntos (e
     /// não cada um quando o seu dado chega). Com ele, quanto falta para
     /// soltar (até [`MAX_HOLD`]). None: mostrar o atual.
-    pub fn held(
-        &mut self,
-        player: Option<&dyn Playback>,
-        state: &AppState,
-        now: Instant,
-    ) -> Option<(usize, Duration)> {
+    pub fn held(&mut self, state: &AppState, now: Instant) -> Option<(usize, Duration)> {
         let waited = now.saturating_duration_since(self.load_started);
         let opening = !state.in_gallery()
             && state.current_name().is_some()
-            && player.is_some_and(|p| !p.measures_fresh())
+            && self.player.as_ref().is_some_and(|p| !p.measures_fresh())
             && waited < MAX_HOLD;
         match self.shown {
             Some(i) if opening && i != state.index() && i < state.video_names().len() => {
@@ -164,7 +198,10 @@ impl Current {
 
     /// j: toca a emenda do loop (o fim e o começo do vídeo) e para.
     /// Apertado de novo, toca outra vez.
-    pub fn play_seam(&mut self, player: &mut dyn Playback, now: Instant) -> SeamStart {
+    pub fn play_seam(&mut self, now: Instant) -> SeamStart {
+        let Some(player) = self.player.as_mut() else {
+            return SeamStart::Unknown;
+        };
         match player.duration() {
             Some(d) if d >= MIN_DURATION => {
                 let seam = Seam::new(d);
@@ -179,8 +216,8 @@ impl Current {
 
     /// Avança o modo emenda conforme a posição do vídeo (parando depois da
     /// volta ao começo).
-    pub fn poll_seam(&mut self, player: &mut dyn Playback, now: Instant) {
-        let Some((seam, since)) = self.seam.as_mut() else {
+    pub fn poll_seam(&mut self, now: Instant) {
+        let (Some((seam, since)), Some(player)) = (self.seam.as_mut(), self.player.as_mut()) else {
             return;
         };
         if seam.phase == Phase::Waiting {
@@ -198,8 +235,13 @@ impl Current {
     }
 
     /// A barra fina embaixo do vídeo: a da emenda no modo emenda, senão a do
-    /// vídeo todo se `progress` (a tecla p) estiver ligado.
-    pub fn progress(&self, player: &dyn Playback, progress: bool) -> Option<view::Progress> {
+    /// vídeo todo se `progress` (a tecla p) estiver ligado. Na galeria,
+    /// nenhuma.
+    pub fn progress(&self, state: &AppState, progress: bool) -> Option<view::Progress> {
+        if state.in_gallery() {
+            return None;
+        }
+        let player = self.player.as_ref()?;
         let pos = player.position();
         if let Some((seam, _)) = &self.seam {
             return Some(view::Progress {
@@ -215,6 +257,48 @@ impl Current {
             fraction: (pos? / duration).clamp(0.0, 1.0) as f32,
             seam: false,
         })
+    }
+
+    /// Dados do vídeo atual para a barra. Na galeria o mpv não está tocando
+    /// o selecionado: as medidas são as do ffprobe (`gallery_probe`), se já
+    /// medidas. Na troca de vídeo, os dados do anterior continuam até o mpv
+    /// ter os do novo.
+    pub fn info(
+        &mut self,
+        state: &AppState,
+        in_gallery: bool,
+        gallery_probe: Option<Probe>,
+        alert: BitrateAlert,
+    ) -> VideoInfo {
+        let player = self.player.as_ref().filter(|_| !in_gallery);
+        if player.is_some_and(|p| !p.measures_fresh()) {
+            if let Some(info) = self.shown_info {
+                return info;
+            }
+        }
+        let path = state.current_path();
+        if self.file_size.as_ref().map(|(p, _)| p) != path.as_ref() {
+            self.file_size = path.map(|p| {
+                let bytes = std::fs::metadata(&p).ok().map(|m| m.len());
+                (p, bytes)
+            });
+        }
+        let bytes = self.file_size.as_ref().and_then(|(_, b)| *b);
+        let name = state.current_name();
+        let probe = match player {
+            Some(p) => p.measures(),
+            None => gallery_probe.unwrap_or_default(),
+        };
+        // A tela entra depois, conforme a janela
+        let info = VideoInfo {
+            loop_cut: name.and_then(|n| state.loop_cut(n).ratio()),
+            audio: name.and_then(|n| state.sound(n)),
+            ..VideoInfo::measured(probe, bytes, alert)
+        };
+        if player.is_some() {
+            self.shown_info = Some(info);
+        }
+        info
     }
 }
 
@@ -262,6 +346,21 @@ mod tests {
         fn measures_fresh(&self) -> bool {
             self.fresh
         }
+        fn measures(&self) -> Probe {
+            Probe {
+                fps: Some(self.loaded.len() as f64),
+                ..Probe::default()
+            }
+        }
+    }
+
+    fn current(t0: Instant) -> Current<Fake> {
+        Current::new(Some(Fake::default()), t0)
+    }
+
+    /// O player de mentira, para ver o que pediram e mudar o que ele diz.
+    fn fake(c: &mut Current<Fake>) -> &mut Fake {
+        c.player.as_mut().unwrap()
     }
 
     fn state() -> AppState {
@@ -274,26 +373,26 @@ mod tests {
     /// 1 s; aí tudo muda junto.
     fn troca_de_uma_vez() {
         let t0 = Instant::now();
-        let (mut s, mut p, mut c) = (state(), Fake::default(), Current::new(t0));
-        c.sync(&mut p, &s, false, t0);
-        assert_eq!(p.loaded, [PathBuf::from("pasta/a.mp4")]);
-        p.fresh = true;
-        assert_eq!(c.held(Some(&p), &s, t0), None);
+        let (mut s, mut c) = (state(), current(t0));
+        c.sync(&s, false, t0);
+        assert_eq!(fake(&mut c).loaded, [PathBuf::from("pasta/a.mp4")]);
+        fake(&mut c).fresh = true;
+        assert_eq!(c.held(&s, t0), None);
 
         s.apply(Action::Next);
-        c.sync(&mut p, &s, false, t0);
-        assert_eq!(p.loaded.len(), 2);
+        c.sync(&s, false, t0);
+        assert_eq!(fake(&mut c).loaded.len(), 2);
         let ms = Duration::from_millis;
-        assert_eq!(c.held(Some(&p), &s, t0 + ms(300)), Some((0, ms(700))));
+        assert_eq!(c.held(&s, t0 + ms(300)), Some((0, ms(700))));
         // O novo abriu: mostra ele
-        p.fresh = true;
-        assert_eq!(c.held(Some(&p), &s, t0 + ms(400)), None);
+        fake(&mut c).fresh = true;
+        assert_eq!(c.held(&s, t0 + ms(400)), None);
 
         // Um vídeo que não abre: depois de 1 s, mostra o novo assim mesmo
         s.apply(Action::Next);
-        c.sync(&mut p, &s, false, t0 + ms(500));
-        assert!(c.held(Some(&p), &s, t0 + ms(900)).is_some());
-        assert_eq!(c.held(Some(&p), &s, t0 + ms(1600)), None);
+        c.sync(&s, false, t0 + ms(500));
+        assert!(c.held(&s, t0 + ms(900)).is_some());
+        assert_eq!(c.held(&s, t0 + ms(1600)), None);
     }
 
     #[test]
@@ -301,42 +400,66 @@ mod tests {
     /// toca a emenda dele.
     fn emenda_segue_para_o_proximo() {
         let t0 = Instant::now();
-        let (mut s, mut p, mut c) = (state(), Fake::default(), Current::new(t0));
-        c.sync(&mut p, &s, false, t0);
-        assert_eq!(c.play_seam(&mut p, t0), SeamStart::Unknown);
-        p.duration = Some(3.0);
-        assert_eq!(c.play_seam(&mut p, t0), SeamStart::TooShort);
+        let (mut s, mut c) = (state(), current(t0));
+        c.sync(&s, false, t0);
+        assert_eq!(c.play_seam(t0), SeamStart::Unknown);
+        fake(&mut c).duration = Some(3.0);
+        assert_eq!(c.play_seam(t0), SeamStart::TooShort);
         assert!(!c.in_seam());
-        p.duration = Some(30.0);
-        assert_eq!(c.play_seam(&mut p, t0), SeamStart::Started);
-        assert_eq!(p.seeks, [28.0]);
+        fake(&mut c).duration = Some(30.0);
+        assert_eq!(c.play_seam(t0), SeamStart::Started);
+        assert_eq!(fake(&mut c).seeks, [28.0]);
 
         s.apply(Action::Next);
-        p.duration = None;
-        c.sync(&mut p, &s, false, t0);
-        c.poll_seam(&mut p, t0);
-        assert_eq!(p.seeks.len(), 1); // ainda sem a duração do novo
-        p.duration = Some(20.0);
-        c.poll_seam(&mut p, t0);
-        assert_eq!(p.seeks, [28.0, 18.0]);
+        fake(&mut c).duration = None;
+        c.sync(&s, false, t0);
+        c.poll_seam(t0);
+        assert_eq!(fake(&mut c).seeks.len(), 1); // ainda sem a duração do novo
+        fake(&mut c).duration = Some(20.0);
+        c.poll_seam(t0);
+        assert_eq!(fake(&mut c).seeks, [28.0, 18.0]);
 
         // A galeria para o vídeo e desliga o modo
         s.apply(Action::ToggleGallery);
-        c.sync(&mut p, &s, false, t0);
-        assert!(p.paused && !c.in_seam());
+        c.sync(&s, false, t0);
+        assert!(fake(&mut c).paused && !c.in_seam());
     }
 
     #[test]
     /// Com a lixeira rodando, nada abre; depois, abre de novo.
     fn lixeira_segura_o_video() {
         let t0 = Instant::now();
-        let (s, mut p, mut c) = (state(), Fake::default(), Current::new(t0));
-        c.sync(&mut p, &s, true, t0);
-        assert!(p.loaded.is_empty());
-        c.sync(&mut p, &s, false, t0);
-        assert_eq!(p.loaded.len(), 1);
+        let (s, mut c) = (state(), current(t0));
+        c.sync(&s, true, t0);
+        assert!(fake(&mut c).loaded.is_empty());
+        c.sync(&s, false, t0);
+        assert_eq!(fake(&mut c).loaded.len(), 1);
         c.reload();
-        c.sync(&mut p, &s, false, t0);
-        assert_eq!(p.loaded.len(), 2);
+        c.sync(&s, false, t0);
+        assert_eq!(fake(&mut c).loaded.len(), 2);
+    }
+
+    #[test]
+    /// Na troca, os dados do vídeo anterior continuam até o mpv ter os do
+    /// novo; na galeria, são os do ffprobe.
+    fn dados_mudam_junto_com_o_video() {
+        let t0 = Instant::now();
+        let (mut s, mut c) = (state(), current(t0));
+        let alert = BitrateAlert::default();
+        c.sync(&s, false, t0);
+        fake(&mut c).fresh = true;
+        let first = c.info(&s, false, None, alert);
+        s.apply(Action::Next);
+        c.sync(&s, false, t0); // abrindo o b.mp4: medidas ainda do a.mp4
+        assert_eq!(c.info(&s, false, None, alert), first);
+        fake(&mut c).fresh = true;
+        assert_ne!(c.info(&s, false, None, alert), first);
+        let probe = Probe {
+            fps: Some(25.0),
+            ..Probe::default()
+        };
+        let gallery = c.info(&s, true, Some(probe), alert);
+        assert_eq!(gallery, c.info(&s, true, Some(probe), alert));
+        assert_ne!(gallery, first);
     }
 }
