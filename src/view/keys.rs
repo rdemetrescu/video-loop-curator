@@ -6,16 +6,33 @@ use crate::state::CursorMove;
 
 /// Onde valem as teclas agora.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Keys {
-    /// O vídeo: os atalhos do app (← → trocam o vídeo, ↑ ↓ o estilo...).
-    Main,
-    /// Galeria: as setas andam pela grade (e Enter, PageUp/Down, Home/End e
-    /// + − valem).
-    Gallery,
-    /// Uma janela aberta: as teclas são dela (ver [`window_actions`]). O
-    /// lugar é o que está atrás dela (o vídeo ou a galeria), para as teclas
-    /// que passam para lá.
-    Window(Win, Place),
+pub struct Keys {
+    /// A janela de cima: as teclas são dela (ver [`window_actions`]).
+    pub window: Option<Win>,
+    /// O que está embaixo: o vídeo (← → trocam o vídeo, ↑ ↓ o estilo...) ou
+    /// a galeria (as setas andam pela grade). Sem janela, as teclas são
+    /// dele; com uma, só as que passam para lá.
+    pub behind: Place,
+}
+
+/// Para os testes, que montam as teclas de cada lugar.
+#[cfg(test)]
+impl Keys {
+    /// Sem janela: as teclas do vídeo ou da galeria.
+    pub fn on(place: Place) -> Self {
+        Keys {
+            window: None,
+            behind: place,
+        }
+    }
+
+    /// Com a janela `win` aberta sobre `behind`.
+    pub fn window(win: Win, behind: Place) -> Self {
+        Keys {
+            window: Some(win),
+            behind,
+        }
+    }
 }
 
 /// As janelas, para o mapa de teclas.
@@ -232,14 +249,10 @@ pub fn input_actions(ctx: &egui::Context, keys: Keys, menu: &Menu) -> Vec<Action
     if *menu != Menu::None {
         return ctx.input(|i| menu_actions(i, menu));
     }
-    match keys {
-        Keys::Window(win, behind) => window_actions(ctx, win, behind),
-        Keys::Main | Keys::Gallery => {
-            let place = if keys == Keys::Gallery {
-                Place::Gallery
-            } else {
-                Place::Video
-            };
+    match keys.window {
+        Some(win) => window_actions(ctx, win, keys.behind),
+        None => {
+            let place = keys.behind;
             let actions = ctx.input(|i| {
                 pressed(i)
                     .filter_map(|(key, m, repeat)| action_for(place, key, m, repeat))
@@ -425,7 +438,7 @@ mod tests {
 
     #[test]
     fn shift_c_comprime() {
-        let main = |k, m| actions(vec![key(k, m)], Keys::Main, &Menu::None);
+        let main = |k, m| actions(vec![key(k, m)], Keys::on(Place::Video), &Menu::None);
         assert_eq!(main(Key::C, SHIFT), [Action::Compress]);
         assert_eq!(main(Key::S, SHIFT), [Action::Mute]);
         assert_eq!(main(Key::S, egui::Modifiers::NONE), [Action::ToggleFill]);
@@ -445,7 +458,7 @@ mod tests {
         let monitors = |k, m| {
             actions(
                 vec![key(k, m)],
-                Keys::Window(Win::Monitors, Place::Video),
+                Keys::window(Win::Monitors, Place::Video),
                 &Menu::None,
             )
         };
@@ -472,14 +485,14 @@ mod tests {
         // O Espaço só favorita sem janela
         let space = |keys| actions(vec![key(Key::Space, NONE)], keys, &Menu::None);
         let favorite = [Action::ToggleStatus(Status::Selecionado)];
-        assert_eq!(space(Keys::Main), favorite);
-        assert_eq!(space(Keys::Gallery), favorite);
-        assert_eq!(space(Keys::Window(Win::Fonts, Place::Video)), []);
+        assert_eq!(space(Keys::on(Place::Video)), favorite);
+        assert_eq!(space(Keys::on(Place::Gallery)), favorite);
+        assert_eq!(space(Keys::window(Win::Fonts, Place::Video)), []);
         // Cada janela só com as dela: o 1 não liga monitor nos filtros
         let filters = |k| {
             actions(
                 vec![key(k, NONE)],
-                Keys::Window(Win::Filters, Place::Video),
+                Keys::window(Win::Filters, Place::Video),
                 &Menu::None,
             )
         };
@@ -492,7 +505,7 @@ mod tests {
         assert_eq!(filters(Key::G), [Action::ToggleGallery]);
         // Com a galeria atrás, ← → andam pela grade
         let over_gallery = |k| {
-            let keys = Keys::Window(Win::Filters, Place::Gallery);
+            let keys = Keys::window(Win::Filters, Place::Gallery);
             actions(vec![key(k, NONE)], keys, &Menu::None)
         };
         assert_eq!(over_gallery(Key::ArrowRight), [Action::GridMove(1, 0)]);
@@ -508,7 +521,7 @@ mod tests {
         };
         let filters_held = actions(
             vec![held],
-            Keys::Window(Win::Filters, Place::Video),
+            Keys::window(Win::Filters, Place::Video),
             &Menu::None,
         );
         assert_eq!(filters_held, [Action::Next]);
@@ -525,7 +538,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                input_actions(ui.ctx(), Keys::Window(win, Place::Video), &Menu::None);
+                input_actions(ui.ctx(), Keys::window(win, Place::Video), &Menu::None);
                 ids = vec![ui.button("primeiro").id, ui.button("segundo").id];
             });
             output.textures_delta.clear();
@@ -559,7 +572,7 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| {
             out = input_actions(
                 ui.ctx(),
-                Keys::Window(Win::Fonts, Place::Video),
+                Keys::window(Win::Fonts, Place::Video),
                 &Menu::None,
             );
         });
@@ -569,9 +582,9 @@ mod tests {
 
     #[test]
     fn menu_de_texto() {
-        let main = |k, m| actions(vec![key(k, m)], Keys::Main, &Menu::None);
+        let main = |k, m| actions(vec![key(k, m)], Keys::on(Place::Video), &Menu::None);
         assert_eq!(main(Key::T, NONE), [Action::OpenTextMenu]);
-        let text = |k, m| actions(vec![key(k, m)], Keys::Main, &Menu::Text);
+        let text = |k, m| actions(vec![key(k, m)], Keys::on(Place::Video), &Menu::Text);
         assert_eq!(
             text(Key::E, NONE),
             [Action::CloseMenu, Action::ToggleTextPanel]
@@ -599,7 +612,7 @@ mod tests {
 
     #[test]
     fn grade_com_e_sem_ctrl() {
-        let gallery = |k, m| actions(vec![key(k, m)], Keys::Gallery, &Menu::None);
+        let gallery = |k, m| actions(vec![key(k, m)], Keys::on(Place::Gallery), &Menu::None);
         let ctrl = egui::Modifiers::CTRL;
         assert_eq!(gallery(Key::Plus, NONE), [Action::GridZoom(1)]);
         assert_eq!(gallery(Key::Minus, NONE), [Action::GridZoom(-1)]);
@@ -608,7 +621,7 @@ mod tests {
         assert_eq!(gallery(Key::Plus, ctrl | SHIFT), [Action::GridZoom(1)]);
         assert_eq!(gallery(Key::Minus, ctrl), [Action::GridZoom(-1)]);
         // Fora da galeria, Ctrl+− não faz nada
-        let main = |k, m| actions(vec![key(k, m)], Keys::Main, &Menu::None);
+        let main = |k, m| actions(vec![key(k, m)], Keys::on(Place::Video), &Menu::None);
         assert!(main(Key::Minus, ctrl).is_empty());
     }
 
@@ -655,15 +668,15 @@ mod tests {
     #[test]
     fn digitando_a_busca() {
         let none = Menu::None;
-        let got = actions(vec![key(Key::Slash, NONE)], Keys::Main, &none);
+        let got = actions(vec![key(Key::Slash, NONE)], Keys::on(Place::Video), &none);
         assert_eq!(got, [Action::StartSearch]);
-        let got = actions(vec![key(Key::Slash, SHIFT)], Keys::Main, &none);
+        let got = actions(vec![key(Key::Slash, SHIFT)], Keys::on(Place::Video), &none);
         assert_eq!(got, [Action::ToggleHelpPanel]);
         let menu = Menu::Search(TextField::default());
         // Letras viram texto: nada de atalho enquanto digita
         let got = actions(
             vec![egui::Event::Text("Cé x".into()), key(Key::X, NONE)],
-            Keys::Main,
+            Keys::on(Place::Video),
             &menu,
         );
         assert_eq!(
@@ -675,11 +688,15 @@ mod tests {
                 Action::FieldChar('x')
             ]
         );
-        let got = actions(vec![key(Key::Backspace, NONE)], Keys::Main, &menu);
+        let got = actions(
+            vec![key(Key::Backspace, NONE)],
+            Keys::on(Place::Video),
+            &menu,
+        );
         assert_eq!(got, [Action::FieldBackspace]);
-        let got = actions(vec![key(Key::Enter, NONE)], Keys::Main, &menu);
+        let got = actions(vec![key(Key::Enter, NONE)], Keys::on(Place::Video), &menu);
         assert_eq!(got, [Action::SearchConfirm]);
-        let got = actions(vec![key(Key::Escape, NONE)], Keys::Main, &menu);
+        let got = actions(vec![key(Key::Escape, NONE)], Keys::on(Place::Video), &menu);
         assert_eq!(got, [Action::SearchCancel]);
         let got = actions(
             vec![
@@ -687,7 +704,7 @@ mod tests {
                 key(Key::End, NONE),
                 key(Key::Delete, NONE),
             ],
-            Keys::Main,
+            Keys::on(Place::Video),
             &menu,
         );
         assert_eq!(
@@ -703,7 +720,11 @@ mod tests {
     #[test]
     fn digitando_o_intervalo() {
         let menu = Menu::Interval(TextField::default());
-        let got = actions(vec![egui::Event::Text("2,5x".into())], Keys::Main, &menu);
+        let got = actions(
+            vec![egui::Event::Text("2,5x".into())],
+            Keys::on(Place::Video),
+            &menu,
+        );
         assert_eq!(
             got,
             [
@@ -712,17 +733,21 @@ mod tests {
                 Action::FieldChar('5')
             ]
         );
-        let got = actions(vec![key(Key::Backspace, NONE)], Keys::Main, &menu);
+        let got = actions(
+            vec![key(Key::Backspace, NONE)],
+            Keys::on(Place::Video),
+            &menu,
+        );
         assert_eq!(got, [Action::FieldBackspace]);
-        let got = actions(vec![key(Key::Enter, NONE)], Keys::Main, &menu);
+        let got = actions(vec![key(Key::Enter, NONE)], Keys::on(Place::Video), &menu);
         assert_eq!(got, [Action::IntervalConfirm]);
-        let got = actions(vec![key(Key::Escape, NONE)], Keys::Main, &menu);
+        let got = actions(vec![key(Key::Escape, NONE)], Keys::on(Place::Video), &menu);
         assert_eq!(got, [Action::CloseMenu]);
     }
 
     #[test]
     fn filtros_slides_e_pasta() {
-        let main = |k, m| actions(vec![key(k, m)], Keys::Main, &Menu::None);
+        let main = |k, m| actions(vec![key(k, m)], Keys::on(Place::Video), &Menu::None);
         assert_eq!(main(Key::F, NONE), [Action::ToggleFilterPanel]);
         assert_eq!(main(Key::F, SHIFT), [Action::ClearFilters]);
         // a e t de filtro só com a janela de filtros aberta
@@ -730,7 +755,7 @@ mod tests {
         let filters = |k| {
             actions(
                 vec![key(k, NONE)],
-                Keys::Window(Win::Filters, Place::Video),
+                Keys::window(Win::Filters, Place::Video),
                 &Menu::None,
             )
         };

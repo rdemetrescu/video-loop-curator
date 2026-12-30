@@ -1020,7 +1020,7 @@ mod keyboard_tests {
             |ui, st: &mut Fonts| {
                 let ctx = ui.ctx().clone();
                 let actions =
-                    input_actions(&ctx, Keys::Window(Win::Fonts, Place::Video), &Menu::None);
+                    input_actions(&ctx, Keys::window(Win::Fonts, Place::Video), &Menu::None);
                 st.actions.extend(actions);
                 let shown = st.style.clone();
                 if let Some(s) = draw_font_panel(
@@ -1101,7 +1101,7 @@ mod keyboard_tests {
                 let ctx = ui.ctx().clone();
                 st.actions.extend(input_actions(
                     &ctx,
-                    Keys::Window(Win::Settings, Place::Video),
+                    Keys::window(Win::Settings, Place::Video),
                     &Menu::None,
                 ));
                 pass_close_button(&ctx);

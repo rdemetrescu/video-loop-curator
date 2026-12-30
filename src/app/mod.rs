@@ -79,23 +79,14 @@ struct Core {
     /// Ver se há vídeos sem análise (ao abrir a pasta ou quando a lista
     /// muda) e, conforme as configurações, analisar ou perguntar.
     analysis_check: bool,
-    /// Perguntando se analisa os vídeos novos (modo "perguntar antes").
-    analysis_prompt: bool,
     /// Janela de escolher pasta aberta (Ctrl+O): a resposta chega por aqui.
     folder_pick: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Shift segurado na janela com o foco (e qual é ela): todas as janelas
     /// espiam as informações juntas, não só a que recebe o teclado.
     peek: Option<egui::ViewportId>,
-    /// Diagnóstico das telas (Ctrl+M liga, Ctrl+M ou Esc desliga): todas as
-    /// janelas mostram a identificação da própria tela no lugar do vídeo.
-    identify: bool,
-    /// Menu de teclas aberto (t), mostrado em todas as janelas.
-    menu: view::Menu,
     /// Na projeção com a tela simulada: ela no tamanho real, em pixels (r),
     /// em vez de na mesma proporção, o maior possível.
     simulated_exact: bool,
-    /// A busca pelo nome de antes do /, para o Esc voltar a ela.
-    search_before: Option<String>,
     /// Espiar sempre, como se o Shift estivesse segurado
     /// (`VIDEO_CURATOR_PEEK=1`): para tirar capturas de tela.
     always_peek: bool,
@@ -198,23 +189,22 @@ impl Core {
                 self.toast(ctx, msg);
                 self.repaint_all(ctx);
             }
-            // Esc sai primeiro do diagnóstico das telas (Ctrl+M), que cobre tudo
-            Action::Escape if self.identify => self.identify = false,
-            // Esc fecha primeiro a lista de atalhos, voltando à janela de baixo
-            Action::Escape if self.panels.help => self.panels.help = false,
-            // Esc fecha primeiro a janela aberta; depois sai da galeria (ou
-            // volta a ela, se o vídeo foi aberto por lá); depois para a
-            // projeção. Nunca fecha o app (isso é com Alt+F4, de qualquer tela)
-            Action::Escape if self.panels.open.is_some() => self.panels.open = None,
-            Action::Escape if self.analysis_prompt => self.analysis_prompt = false,
-            // Sai do modo emenda e volta ao loop normal
-            Action::Escape if self.current.in_seam() => self.current.stop_seam(),
-            // Da galeria volta ao vídeo; do vídeo aberto pela galeria, volta a ela
-            Action::Escape if self.state.gallery_back_pending() => self.state.gallery_back(),
-            Action::Escape if self.projection.active => self.projection.active = false,
-            Action::Escape => {}
+            // Esc fecha primeiro o que está por cima (ver Panels::escape);
+            // depois sai do modo emenda; depois sai da galeria (ou volta a
+            // ela, se o vídeo foi aberto por lá); depois para a projeção.
+            // Nunca fecha o app (isso é com Alt+F4, de qualquer tela)
+            Action::Escape => {
+                if self.panels.escape() {
+                } else if self.current.in_seam() {
+                    self.current.stop_seam();
+                } else if self.state.gallery_back_pending() {
+                    self.state.gallery_back();
+                } else {
+                    self.projection.active = false;
+                }
+            }
             Action::ToggleIdentify => {
-                self.identify = !self.identify;
+                self.panels.identify = !self.panels.identify;
                 self.repaint_all(ctx);
             }
             Action::ToggleMonitorPanel => {
@@ -280,16 +270,16 @@ impl Core {
             Action::StartSearch => {
                 // A busca de antes fica guardada para o Esc voltar a ela
                 self.panels.close_all();
-                self.search_before = self.state.filters().name().map(str::to_string);
+                self.panels.search_before = self.state.filters().name().map(str::to_string);
                 // Uma busca já ligada vem selecionada, como no intervalo
-                let now = self.search_before.clone().unwrap_or_default();
+                let now = self.panels.search_before.clone().unwrap_or_default();
                 self.set_menu(ctx, view::Menu::Search(view::TextField::with(now)));
             }
             Action::FieldChar(_)
             | Action::FieldBackspace
             | Action::FieldDelete
             | Action::FieldCursor(_) => {
-                let (field, search) = match &mut self.menu {
+                let (field, search) = match &mut self.panels.menu {
                     view::Menu::Search(f) => (f, true),
                     view::Menu::Interval(f) => (f, false),
                     _ => return,
@@ -316,12 +306,12 @@ impl Core {
             }
             Action::SearchConfirm => self.set_menu(ctx, view::Menu::None),
             Action::SearchCancel => {
-                let before = self.search_before.take();
+                let before = self.panels.search_before.take();
                 self.state.change_filters(|f| f.set_name(before));
                 self.set_menu(ctx, view::Menu::None);
             }
             Action::IntervalConfirm => {
-                let typed = match &self.menu {
+                let typed = match &self.panels.menu {
                     view::Menu::Interval(f) => f.text.replace(',', "."),
                     _ => String::new(),
                 };
@@ -480,25 +470,14 @@ impl Core {
         }
     }
 
-    /// Onde as teclas valem agora: na janela de cima (a lista de atalhos
-    /// abre por cima das outras), na galeria ou no vídeo.
+    /// Onde as teclas valem agora (ver [`Panels::keys`]).
     fn keys(&self) -> view::Keys {
-        let p = &self.panels;
-        let win = if p.help {
-            Some(Win::Help)
-        } else {
-            p.open.or(self.analysis_prompt.then_some(Win::Prompt))
-        };
         let behind = if self.state.in_gallery() {
             view::Place::Gallery
         } else {
             view::Place::Video
         };
-        match win {
-            Some(w) => view::Keys::Window(w, behind),
-            None if self.state.in_gallery() => view::Keys::Gallery,
-            None => view::Keys::Main,
-        }
+        self.panels.keys(behind)
     }
 
     /// Janela hospedeira das janelas (fonte, texto, filtros, monitores,
@@ -537,7 +516,7 @@ impl Core {
         let ctx = ui.ctx().clone();
         // Na troca de vídeo, a tela toda continua no anterior até o novo abrir
         let held = self.held_index(&ctx).map(|i| self.state.showing(i));
-        if self.identify {
+        if self.panels.identify {
             // Cada janela identifica a própria tela (também a principal
             // durante a projeção) e compara o vídeo com ela
             let mut info = self.video_info(false);
@@ -614,10 +593,10 @@ impl Core {
         if let Some(primary) = self.panels_role(ctx.viewport_id()) {
             clicked.extend(self.draw_panels(&ctx, primary));
         }
-        if self.menu != view::Menu::None {
+        if self.panels.menu != view::Menu::None {
             view::draw_menu(
                 &ctx,
-                &self.menu,
+                &self.panels.menu,
                 self.slides.timer,
                 self.state.style().slide_interval_secs,
             );
@@ -648,7 +627,7 @@ impl Core {
         if self.work.analyzing() || !self.state.has_folder() {
             return;
         }
-        self.analysis_prompt = false;
+        self.panels.prompt = false;
         self.analysis_error = None;
         self.work
             .start_analysis(self.state.video_dir(), from_scratch);
@@ -666,7 +645,7 @@ impl Core {
         }
         match self.settings.analise_automatica {
             crate::settings::AutoAnalysis::Sempre => self.start_analysis(false),
-            crate::settings::AutoAnalysis::Perguntar => self.analysis_prompt = true,
+            crate::settings::AutoAnalysis::Perguntar => self.panels.prompt = true,
             crate::settings::AutoAnalysis::Manual => {}
         }
     }
@@ -892,7 +871,7 @@ impl Core {
         }
         self.forget_folder_reads();
         self.current.reload();
-        self.analysis_prompt = false;
+        self.panels.prompt = false;
     }
 
     /// A pasta foi lida de novo (outra, a mesma depois de gravar ou apagar,
@@ -1036,13 +1015,13 @@ impl Core {
             self.panels.open = None;
             self.sync_text_draft(ctx);
         }
-        if self.analysis_prompt {
+        if self.panels.prompt {
             match view::draw_analysis_prompt(ctx, self.state.unanalyzed_count()) {
                 Some(true) => {
-                    self.analysis_prompt = false;
+                    self.panels.prompt = false;
                     self.start_analysis(false);
                 }
-                Some(false) => self.analysis_prompt = false,
+                Some(false) => self.panels.prompt = false,
                 None => {}
             }
         }
@@ -1082,7 +1061,7 @@ impl Core {
         self.forget_folder_reads();
         self.current.reload();
         self.work.restart_watch();
-        self.analysis_prompt = false;
+        self.panels.prompt = false;
         crate::folder::remember(&dir);
         let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
         let (_, total) = self.state.position();
@@ -1133,7 +1112,7 @@ impl Core {
 
     /// Abre, troca ou fecha o menu de teclas (aparece em todas as janelas).
     fn set_menu(&mut self, ctx: &egui::Context, menu: view::Menu) {
-        self.menu = menu;
+        self.panels.menu = menu;
         self.repaint_all(ctx);
     }
 
@@ -1462,12 +1441,8 @@ impl CuratorApp {
             ),
             analysis_error: None,
             analysis_check: true,
-            analysis_prompt: false,
             folder_pick: None,
             peek: None,
-            identify: false,
-            menu: view::Menu::None,
-            search_before: None,
             simulated_exact: false,
             always_peek: std::env::var("VIDEO_CURATOR_PEEK").is_ok_and(|v| v == "1"),
             file_size: None,
@@ -1514,7 +1489,7 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     let ctx = ui.ctx().clone();
     let (keys, menu) = {
         let core = cell.lock();
-        (core.keys(), core.menu.clone())
+        (core.keys(), core.panels.menu.clone())
     };
     let actions = view::input_actions(&ctx, keys, &menu);
     if ctx.input(|i| i.viewport().close_requested()) {
@@ -1543,7 +1518,7 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     // nas janelas (também a pergunta da análise e as boas-vindas), os botões.
     if core.state.display_mode() == DisplayMode::VideoOnly
         && core.state.has_folder()
-        && !matches!(core.keys(), view::Keys::Window(..))
+        && core.keys().window.is_none()
         && !core.state.in_gallery()
     {
         ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -1605,7 +1580,7 @@ impl eframe::App for CuratorApp {
         let mut core = cell.lock();
 
         core.dismiss_sticky_toast(&ctx);
-        let actions = view::input_actions(&ctx, core.keys(), &core.menu);
+        let actions = view::input_actions(&ctx, core.keys(), &core.panels.menu);
         let scene = core.tick(&ctx, actions, Some(frame));
 
         let core = &mut *core;
