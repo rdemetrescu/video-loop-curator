@@ -36,6 +36,34 @@ impl DisplayMode {
     }
 }
 
+/// Como um vídeo aparece na tela, pelas marcações dele.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    /// Escurecido (tag "escurecer").
+    pub dimmed: bool,
+    /// Com a letra por cima: os contadores não levam letra, em nenhum modo,
+    /// e ela pode estar escondida (L).
+    pub lyrics: bool,
+    /// Letra branca (sem a tag "letra-preta").
+    pub lyrics_white: bool,
+    /// Marcado para excluir: a borda vermelha.
+    pub excluded: bool,
+    /// Velocidade de reprodução (tag "devagar" = 0.5x).
+    pub speed: f64,
+}
+
+impl Look {
+    fn of(mark: &Mark, lyrics_hidden: bool) -> Self {
+        Look {
+            dimmed: mark.has_tag(TAG_ESCURECER),
+            lyrics: !lyrics_hidden && !mark.has_tag(TAG_CONTADOR),
+            lyrics_white: !mark.has_tag(TAG_LETRA_PRETA),
+            excluded: mark.status == Some(Status::Excluir),
+            speed: if mark.has_tag(TAG_DEVAGAR) { 0.5 } else { 1.0 },
+        }
+    }
+}
+
 /// Ações disparadas por teclado ou botões (em qualquer janela).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
@@ -647,33 +675,15 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    pub fn current_has_tag(&self, tag: &str) -> bool {
-        self.current_mark().has_tag(tag)
+    /// Como o vídeo `name` aparece, pelas marcações dele (o atual na tela,
+    /// os outros nos quadrinhos da galeria).
+    pub fn look_of(&self, name: &str) -> Look {
+        Look::of(self.curation.mark_ref(name), self.lyrics_hidden)
     }
 
-    /// O vídeo atual deve aparecer escurecido (tag "escurecer").
-    pub fn is_dimmed(&self) -> bool {
-        self.current_has_tag(TAG_ESCURECER)
-    }
-
-    /// Velocidade de reprodução do vídeo atual (tag "devagar" = 0.5x).
-    pub fn playback_speed(&self) -> f64 {
-        if self.current_has_tag(TAG_DEVAGAR) {
-            0.5
-        } else {
-            1.0
-        }
-    }
-
-    /// Vídeos de contador não levam letra por cima, em nenhum modo; e a
-    /// letra pode estar escondida (L).
-    pub fn shows_lyrics(&self) -> bool {
-        !self.lyrics_hidden && !self.current_has_tag(TAG_CONTADOR)
-    }
-
-    /// A letra do vídeo atual é branca (sem a tag letra-preta).
-    pub fn lyrics_white(&self) -> bool {
-        !self.current_has_tag(TAG_LETRA_PRETA)
+    /// Como o vídeo atual aparece (sem vídeo atual, como um sem marcações).
+    pub fn current_look(&self) -> Look {
+        Look::of(&self.current_mark(), self.lyrics_hidden)
     }
 
     /// Marcação de qualquer vídeo da pasta (para os quadrinhos da galeria).
@@ -1137,9 +1147,9 @@ mod tests {
         s.toggle_tag(0); // escurecer
         s.toggle_tag(1); // devagar
         s.toggle_tag(2); // contador
-        assert!(s.is_dimmed());
-        assert_eq!(s.playback_speed(), 0.5);
-        assert!(!s.shows_lyrics());
+        let look = s.current_look();
+        assert!(look.dimmed && !look.lyrics && look.speed == 0.5);
+        assert_eq!(s.look_of("a.mp4"), look);
 
         let saved = store.last_saved().unwrap();
         assert_eq!(
@@ -1148,8 +1158,10 @@ mod tests {
         );
 
         s.next();
-        assert!(!s.is_dimmed());
-        assert!(s.shows_lyrics());
+        assert!(!s.current_look().dimmed && s.current_look().lyrics);
+        assert!(s.look_of("a.mp4").dimmed); // na galeria, cada um com o seu
+        s.apply(Action::ToggleLyrics);
+        assert!(!s.look_of("b.mov").lyrics);
     }
 
     #[test]
@@ -1244,11 +1256,11 @@ mod tests {
     #[test]
     fn letra_preta_vale_so_para_o_video_e_grava() {
         let (mut s, store) = with(ABC);
-        assert!(s.lyrics_white());
+        assert!(s.current_look().lyrics_white);
         s.apply(Action::ToggleTagNamed(TAG_LETRA_PRETA));
-        assert!(!s.lyrics_white());
+        assert!(!s.current_look().lyrics_white);
         s.next();
-        assert!(s.lyrics_white()); // os outros continuam com letra branca
+        assert!(s.current_look().lyrics_white); // os outros continuam com letra branca
         let saved = store.last_saved().unwrap();
         assert_eq!(saved.mark("a.mp4").tags, vec![TAG_LETRA_PRETA]);
     }

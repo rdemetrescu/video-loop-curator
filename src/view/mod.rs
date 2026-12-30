@@ -28,12 +28,12 @@ pub use settings::*;
 pub use shortcuts::*;
 pub use widgets::*;
 
-use crate::curation::Status;
+use crate::curation::{Mark, Status};
 use crate::fonts::FontCatalog;
 use crate::monitors::Monitor;
 use crate::state::{
-    Action, AppState, DisplayMode, KindFilter, LoopFilter, RatingFilter, TAG_CONTADOR, TAG_DEVAGAR,
-    TAG_ESCURECER, TAG_LETRA_PRETA,
+    Action, AppState, DisplayMode, KindFilter, Look, LoopFilter, RatingFilter, TAG_CONTADOR,
+    TAG_DEVAGAR, TAG_ESCURECER,
 };
 use crate::style::{FontChoice, LyricsStyle};
 use crate::video_info::{fmt_number, mbps_label, size_label, Alert, VideoInfo};
@@ -94,11 +94,12 @@ pub struct Progress {
 
 impl Scene {
     pub fn from_state(state: &AppState, video: Option<(egui::TextureId, Vec2)>) -> Self {
+        let look = state.current_look();
         Scene {
             video,
-            dimmed: state.is_dimmed(),
-            show_lyrics: state.shows_lyrics(),
-            lyrics_white: state.lyrics_white(),
+            dimmed: look.dimmed,
+            show_lyrics: look.lyrics,
+            lyrics_white: look.lyrics_white,
             outline: state.style().outline,
             shadow: state.style().shadow,
             text: state.style().text.clone(),
@@ -151,7 +152,7 @@ pub fn draw_main(
         // nem a letra passando à toa
         painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
     }
-    if state.current_mark().status == Some(Status::Excluir) {
+    if state.current_look().excluded {
         draw_exclusion_border(painter, rect);
     }
     let mut actions = Vec::new();

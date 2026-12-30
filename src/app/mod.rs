@@ -9,12 +9,14 @@
 //! projeção a janela principal vira uma prévia redesenhada ~10x por segundo.
 
 mod current;
+mod gallery;
 mod panels;
 mod projection;
 mod slides;
 mod work;
 
 use current::{Current, SeamStart};
+use gallery::GalleryRuntime;
 use panels::Panels;
 use projection::{projection_id, Projection};
 use slides::{Slides, SLIDE_INTERVAL};
@@ -105,20 +107,6 @@ struct Core {
     shown_info: Option<VideoInfo>,
     /// Configurações do app (Ctrl+,), gravadas na pasta de configuração.
     settings: crate::settings::Settings,
-}
-
-/// A galeria em funcionamento: os quadrinhos tocando e a geração de prévias.
-#[derive(Default)]
-struct GalleryRuntime {
-    /// Quadrinhos tocando, enquanto a galeria está aberta.
-    cells: Option<crate::gallery::Gallery>,
-    /// Geração das prévias que faltam e o último erro dela.
-    job: Option<crate::gallery::PreviewJob>,
-    error: Option<String>,
-    /// Largura (em pixels) dos quadrinhos na janela condutora.
-    cell_px: f32,
-    /// Medidas dos vídeos da pasta (para a taxa de bits na galeria).
-    probes: Option<crate::gallery::Probes>,
 }
 
 /// O `Core` guarda recursos OpenGL e do mpv que não são `Send`. As closures das
@@ -589,7 +577,7 @@ impl Core {
             });
             return;
         }
-        let gallery = self.gallery_view();
+        let gallery = self.gallery.view(&self.state, self.settings.alerta_bitrate);
         let mut info = self.video_info(gallery.is_some());
         info.screen = self.projection.screen_for(&ctx);
         info.simulated = self.settings.simulated();
@@ -855,7 +843,7 @@ impl Core {
         if let Some(player) = self.player.as_mut() {
             player.stop();
         }
-        self.gallery.cells = None;
+        self.gallery.release();
         let current = self.state.current_name().map(str::to_string);
         self.work.start_purge(self.state.video_dir(), plan, current);
     }
@@ -911,9 +899,7 @@ impl Core {
     /// ou mudada por fora): esquece o que foi lido dela para a galeria e para
     /// a janela de apagar, e vê se há o que analisar.
     fn forget_folder_reads(&mut self) {
-        self.gallery.cells = None;
-        self.gallery.job = None;
-        self.gallery.probes = None;
+        self.gallery.forget();
         self.panels.purge_plan = None;
         self.analysis_check = true;
     }
@@ -1222,84 +1208,6 @@ impl Core {
         }
     }
 
-    /// Abre/fecha os quadrinhos da galeria, gera as prévias que faltam e
-    /// mantém tocando os da página atual.
-    fn sync_gallery(&mut self, ctx: &egui::Context) {
-        if !self.state.has_folder() {
-            return;
-        }
-        let dir = self.state.video_dir().to_path_buf();
-        if let Some(job) = &self.gallery.job {
-            let ready = job.take_ready();
-            if let Some(g) = self.gallery.cells.as_mut().filter(|g| g.dir == job.dir) {
-                for name in ready {
-                    g.mark_ready(name);
-                }
-            }
-            if let Some(failed) = job.finished() {
-                self.gallery.error = failed.first().map(|(name, e)| {
-                    if name.is_empty() {
-                        e.clone()
-                    } else {
-                        format!("{} prévia(s) falharam (ex.: {}: {})", failed.len(), name, e)
-                    }
-                });
-                self.gallery.job = None;
-            }
-        }
-        // Os quadrinhos seguram as prévias abertas enquanto os excluídos vão
-        // para a lixeira
-        if !self.state.in_gallery() || self.work.purging() {
-            self.gallery.cells = None;
-            return;
-        }
-        if self.gallery.cells.as_ref().is_none_or(|g| g.dir != dir) {
-            let names = self.state.video_names();
-            self.gallery.cells = Some(crate::gallery::Gallery::new(&dir, names));
-            if self.gallery.job.is_none() {
-                // Vídeos apagados à mão deixam a prévia para trás
-                crate::gallery::remove_orphan_previews(&dir);
-                self.gallery.error = None;
-                self.gallery.job = crate::gallery::PreviewJob::start_missing(&dir, names);
-            }
-        }
-        if self.gallery.probes.as_ref().is_none_or(|d| d.dir != dir) {
-            let ctx = ctx.clone();
-            self.gallery.probes = Some(crate::gallery::Probes::start(
-                &dir,
-                self.state.video_names(),
-                move || ctx.request_repaint_of(egui::ViewportId::ROOT),
-            ));
-        }
-        // O tamanho dos quadrinhos vem da janela condutora (a do projetor,
-        // ao projetar)
-        if ctx.viewport_id() == self.driver_id() {
-            let screen = ctx.content_rect();
-            let (cols, rows) = self.state.grid();
-            let area = view::gallery_area(screen, self.state.display_mode());
-            if let Some(cell) = view::grid_cells(area, cols, rows).first() {
-                self.gallery.cell_px = cell.width() * ctx.pixels_per_point();
-            }
-        }
-        let wanted: Vec<(String, bool)> = self
-            .state
-            .gallery_page()
-            .items
-            .into_iter()
-            .map(|(_, name)| {
-                let slow = self
-                    .state
-                    .mark_of(&name)
-                    .has_tag(crate::curation::TAG_DEVAGAR);
-                (name, slow)
-            })
-            .collect();
-        let size = crate::gallery::Gallery::decode_size(self.gallery.cell_px);
-        if let Some(g) = self.gallery.cells.as_mut() {
-            g.sync(ctx, &wanted, size);
-        }
-    }
-
     /// Na troca de vídeo, o anterior, que a tela continua mostrando até o
     /// mpv abrir o novo (veja [`Current::held`]). None: mostrar o atual.
     fn held_index(&mut self, ctx: &egui::Context) -> Option<usize> {
@@ -1339,7 +1247,7 @@ impl Core {
             None => self
                 .state
                 .current_name()
-                .and_then(|n| self.gallery.probes.as_ref()?.get(n))
+                .and_then(|n| self.gallery.probe(n))
                 .map(|(_, probe)| probe)
                 .unwrap_or_default(),
         };
@@ -1353,36 +1261,6 @@ impl Core {
             self.shown_info = Some(info);
         }
         info
-    }
-
-    /// A página atual da galeria, para desenhar (se ela estiver aberta).
-    fn gallery_view(&self) -> Option<view::GalleryView> {
-        let g = self.gallery.cells.as_ref()?;
-        let page = self.state.gallery_page();
-        let generating = self.gallery.job.as_ref().map(|j| j.progress());
-        let cells = page
-            .items
-            .into_iter()
-            .map(|(pos, name)| view::GalleryCell {
-                pos,
-                heavy: self.gallery.probes.as_ref().and_then(|d| {
-                    let (bytes, p) = d.get(&name)?;
-                    VideoInfo::measured(p, Some(bytes), self.settings.alerta_bitrate).heavy()
-                }),
-                audio: self.state.sound(&name) == Some(true),
-                loop_cut: self.state.loop_cut(&name).is_cut(),
-                texture: g.texture(&name),
-                pending: !g.is_ready(&name) && generating.is_some(),
-                name,
-            })
-            .collect();
-        Some(view::GalleryView {
-            cells,
-            page: page.page,
-            pages: page.pages,
-            generating,
-            error: self.gallery.error.clone(),
-        })
     }
 
     /// Mantém o mpv tocando o vídeo atual na velocidade certa.
@@ -1450,7 +1328,9 @@ impl Core {
         }
         self.slides.suspend(self.current.in_seam());
         self.sync_player();
-        self.sync_gallery(ctx);
+        let driver = ctx.viewport_id() == self.driver_id();
+        self.gallery
+            .sync(ctx, &self.state, self.work.purging(), driver);
 
         let driver = self.driver_id();
         *self.driver.lock().unwrap() = driver;
@@ -1567,11 +1447,7 @@ impl CuratorApp {
             },
             panels: Panels::default(),
             slides: Slides::new(),
-            gallery: GalleryRuntime {
-                // Até a janela condutora medir os quadrinhos: o tamanho das prévias
-                cell_px: 480.0,
-                ..Default::default()
-            },
+            gallery: GalleryRuntime::default(),
             catalog: None,
             applied_font,
             font_error,

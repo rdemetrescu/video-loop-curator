@@ -26,6 +26,10 @@ pub struct GalleryCell {
     pub loop_cut: bool,
     /// O vídeo tem som (pela análise dos vídeos).
     pub audio: bool,
+    /// Como o vídeo aparece (escurecido, com a letra, a borda vermelha).
+    pub look: Look,
+    /// As marcações, para os selos.
+    pub mark: Mark,
 }
 
 /// Altura reservada para a barra da galeria no modo completo do H.
@@ -99,7 +103,6 @@ pub(super) fn draw_gallery(
         .unwrap_or(1.0);
 
     for (cell, item) in cells.iter().zip(&gallery.cells) {
-        let mark = state.mark_of(&item.name);
         let p = painter.with_clip_rect(*cell);
         p.rect_filled(*cell, 0.0, Color32::from_gray(24));
         match item.texture {
@@ -121,16 +124,16 @@ pub(super) fn draw_gallery(
                 );
             }
         }
-        if mark.has_tag(TAG_ESCURECER) {
+        if item.look.dimmed {
             p.rect_filled(*cell, 0.0, Color32::from_black_alpha(102));
         }
-        if !state.lyrics_hidden() && !mark.has_tag(TAG_CONTADOR) {
+        if item.look.lyrics {
             // Cada vídeo com a cor de letra dele
             let mut cell_scene = scene.clone();
-            cell_scene.lyrics_white = !mark.has_tag(TAG_LETRA_PRETA);
+            cell_scene.lyrics_white = item.look.lyrics_white;
             draw_lyrics(&p, *cell, &cell_scene, k);
         }
-        if mark.status == Some(Status::Excluir) {
+        if item.look.excluded {
             p.rect_stroke(
                 *cell,
                 0.0,
@@ -139,7 +142,7 @@ pub(super) fn draw_gallery(
             );
         }
         if marks_visible {
-            draw_cell_badges(&p, *cell, &mark, item);
+            draw_cell_badges(&p, *cell, &item.mark, item);
         }
         if full {
             // Nome do vídeo numa faixa no alto do quadrinho

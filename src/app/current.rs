@@ -123,7 +123,7 @@ impl Current {
                 None => player.stop(),
             }
         }
-        player.set_speed(state.playback_speed());
+        player.set_speed(state.current_look().speed);
     }
 
     /// Na troca de vídeo, o anterior, que a tela continua mostrando até o

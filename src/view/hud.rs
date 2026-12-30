@@ -264,7 +264,7 @@ pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, info: &VideoInfo, vi
     // unidade apagada (a unidade é o rótulo). Separador "·" dentro de cada
     // assunto e um espaço maior entre os assuntos.
     let mut previous: Option<(u8, bool)> = None; // (grupo, era selo)
-    for field in info.fields(state.playback_speed()) {
+    for field in info.fields(state.current_look().speed) {
         let is_chip = field.alert != Alert::None;
         let group = field.kind.group();
         match previous {
