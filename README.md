@@ -269,6 +269,11 @@ Para passar os slides com um passador sem fio, use **PageDown** e **PageUp**
 (fonte, tamanho, efeito, texto e intervalo) fica gravado e vale para todos os
 vídeos.
 
+Para ver uma letra grande sem a janela na frente, arraste a janela pelo
+título para baixo: ela desce até sobrar na tela só o título, por onde você a
+traz de volta. Vale também para as janelas de texto, de filtros e de
+configurações.
+
 ![Janela de fonte (t f) aberta sobre o vídeo: lista das fontes instaladas, peso, efeito e tamanho, com a letra ao fundo](docs/screenshots/fonte.jpg)
 
 <img src="docs/screenshots/texto.png" width="450" alt="Janela de texto (t e): três blocos separados por linhas em branco viram três slides, com o botão Salvar (Ctrl+S); Esc descarta as alterações">

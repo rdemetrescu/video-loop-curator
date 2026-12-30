@@ -111,12 +111,16 @@ pub fn draw_font_panel(
     scroll_to_current: bool,
 ) -> Option<LyricsStyle> {
     let mut new = style.clone();
-    egui::Window::new("Fonte da letra")
+    draggable_down(
+        egui::Window::new("Fonte da letra")
         .open(open)
         .collapsible(false)
         .resizable(false)
         .default_width(340.0)
         .default_pos(Pos2::new(20.0, 20.0))
+        ,ctx,
+        "fonte",
+    )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Fonte:");
@@ -320,51 +324,54 @@ pub fn draw_text_panel(
         event = Some(TextPanelEvent::Save);
     }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-    egui::Window::new("Texto da letra")
-        .open(open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(420.0)
-        .default_pos(Pos2::new(380.0, 20.0))
-        .show(ctx, |ui| {
-            ui.weak("Uma linha em branco separa os slides.");
-            let editor = egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(draft)
-                            .desired_rows(10)
-                            .desired_width(f32::INFINITY),
-                    )
-                })
-                .inner;
-            if focus {
-                editor.request_focus();
+    draggable_down(
+        egui::Window::new("Texto da letra")
+            .open(open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(420.0)
+            .default_pos(Pos2::new(380.0, 20.0)),
+        ctx,
+        "texto",
+    )
+    .show(ctx, |ui| {
+        ui.weak("Uma linha em branco separa os slides.");
+        let editor = egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(draft)
+                        .desired_rows(10)
+                        .desired_width(f32::INFINITY),
+                )
+            })
+            .inner;
+        if focus {
+            editor.request_focus();
+        }
+        // O Esc tira o cursor do texto (o egui faz isso): aqui, também
+        // descarta e fecha. Sem o cursor no texto, o Esc normal fecha.
+        if primary && esc && editor.lost_focus() {
+            event = Some(TextPanelEvent::Discard);
+        }
+        ui.horizontal(|ui| {
+            let (shown, total) = slide;
+            match total {
+                0 => ui.label("Sem texto"),
+                1 => ui.label("1 slide"),
+                _ => ui.label(format!("Slide {} de {}", shown + 1, total)),
+            };
+            if *draft != crate::style::SAMPLE_LYRICS && ui.button("Texto de exemplo").clicked() {
+                *draft = crate::style::SAMPLE_LYRICS.to_string();
             }
-            // O Esc tira o cursor do texto (o egui faz isso): aqui, também
-            // descarta e fecha. Sem o cursor no texto, o Esc normal fecha.
-            if primary && esc && editor.lost_focus() {
-                event = Some(TextPanelEvent::Discard);
-            }
-            ui.horizontal(|ui| {
-                let (shown, total) = slide;
-                match total {
-                    0 => ui.label("Sem texto"),
-                    1 => ui.label("1 slide"),
-                    _ => ui.label(format!("Slide {} de {}", shown + 1, total)),
-                };
-                if *draft != crate::style::SAMPLE_LYRICS && ui.button("Texto de exemplo").clicked()
-                {
-                    *draft = crate::style::SAMPLE_LYRICS.to_string();
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Salvar (Ctrl+S)").clicked() {
-                    event = Some(TextPanelEvent::Save);
-                }
-                ui.weak("Esc descarta as alterações");
-            });
         });
+        ui.horizontal(|ui| {
+            if ui.button("Salvar (Ctrl+S)").clicked() {
+                event = Some(TextPanelEvent::Save);
+            }
+            ui.weak("Esc descarta as alterações");
+        });
+    });
     event
 }
 
@@ -398,109 +405,110 @@ pub fn draw_filter_panel(
     analyzing: Option<(usize, usize)>,
 ) -> Option<Action> {
     let mut event = None;
-    egui::Window::new("Filtros")
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(260.0)
-        .default_pos(Pos2::new(20.0, 20.0))
-        .show(ctx, |ui| {
-            ui.set_max_width(300.0);
-            let mut set = |action| event = Some(action);
-            section_title(
-                ui,
-                "Avaliação",
-                Some(&own_key(Win::Filters, Action::CycleRatingFilter)),
-            );
-            let rating =
-                |f: RatingFilter| format!("{} ({})", f.label(), state.count_with(|s| s.rating = f));
-            if let Some(f) = choice(
-                ui,
-                "Avaliação",
-                &RatingFilter::ALL,
-                state.filters().rating,
-                rating,
-                OptionsLook::Chips,
-            ) {
-                set(Action::SetRatingFilter(f));
+    draggable_down(
+        egui::Window::new("Filtros")
+            .open(open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(260.0)
+            .default_pos(Pos2::new(20.0, 20.0)),
+        ctx,
+        "filtros",
+    )
+    .show(ctx, |ui| {
+        ui.set_max_width(300.0);
+        let mut set = |action| event = Some(action);
+        section_title(
+            ui,
+            "Avaliação",
+            Some(&own_key(Win::Filters, Action::CycleRatingFilter)),
+        );
+        let rating =
+            |f: RatingFilter| format!("{} ({})", f.label(), state.count_with(|s| s.rating = f));
+        if let Some(f) = choice(
+            ui,
+            "Avaliação",
+            &RatingFilter::ALL,
+            state.filters().rating,
+            rating,
+            OptionsLook::Chips,
+        ) {
+            set(Action::SetRatingFilter(f));
+        }
+        ui.add_space(SECTION_GAP);
+        section_title(
+            ui,
+            "Tipo",
+            Some(&own_key(Win::Filters, Action::CycleKindFilter)),
+        );
+        let kind = |f: KindFilter| format!("{} ({})", f.label(), state.count_with(|s| s.kind = f));
+        if let Some(f) = choice(
+            ui,
+            "Tipo",
+            &KindFilter::ALL,
+            state.filters().kind,
+            kind,
+            OptionsLook::Chips,
+        ) {
+            set(Action::SetKindFilter(f));
+        }
+        ui.add_space(SECTION_GAP);
+        section_title(
+            ui,
+            "Emenda do loop",
+            Some(&own_key(Win::Filters, Action::CycleLoopFilter)),
+        );
+        let seam = |f: LoopFilter| format!("{} ({})", f.label(), state.count_with(|s| s.loop_ = f));
+        if let Some(f) = choice(
+            ui,
+            "Emenda do loop",
+            &LoopFilter::ALL,
+            state.filters().loop_,
+            seam,
+            OptionsLook::Chips,
+        ) {
+            set(Action::SetLoopFilter(f));
+        }
+        ui.add_space(SECTION_GAP);
+        section_title(ui, "Cor", Some("↑ ↓"));
+        if state.has_analysis() {
+            let options = state.color_options();
+            let current = state.filters().color.as_deref();
+            let selected = options.iter().position(|(o, _)| o.as_deref() == current);
+            let out = ListBox::new("Cor", options.len(), selected)
+                .default_focus()
+                .show(ui, |ui, i, selected| {
+                    let (option, count) = &options[i];
+                    ui.horizontal(|ui| {
+                        color_swatch(ui, option.as_deref());
+                        let label = format!("{} ({})", option.as_deref().unwrap_or("Todas"), count);
+                        ui.add(egui::Button::selectable(selected, label).sense(Sense::CLICK))
+                            .clicked()
+                    })
+                    .inner
+                });
+            if let Some(i) = out.picked {
+                event = Some(Action::SetColorFilter(i));
             }
-            ui.add_space(SECTION_GAP);
-            section_title(
-                ui,
-                "Tipo",
-                Some(&own_key(Win::Filters, Action::CycleKindFilter)),
-            );
-            let kind =
-                |f: KindFilter| format!("{} ({})", f.label(), state.count_with(|s| s.kind = f));
-            if let Some(f) = choice(
-                ui,
-                "Tipo",
-                &KindFilter::ALL,
-                state.filters().kind,
-                kind,
-                OptionsLook::Chips,
-            ) {
-                set(Action::SetKindFilter(f));
-            }
-            ui.add_space(SECTION_GAP);
-            section_title(
-                ui,
-                "Emenda do loop",
-                Some(&own_key(Win::Filters, Action::CycleLoopFilter)),
-            );
-            let seam =
-                |f: LoopFilter| format!("{} ({})", f.label(), state.count_with(|s| s.loop_ = f));
-            if let Some(f) = choice(
-                ui,
-                "Emenda do loop",
-                &LoopFilter::ALL,
-                state.filters().loop_,
-                seam,
-                OptionsLook::Chips,
-            ) {
-                set(Action::SetLoopFilter(f));
-            }
-            ui.add_space(SECTION_GAP);
-            section_title(ui, "Cor", Some("↑ ↓"));
-            if state.has_analysis() {
-                let options = state.color_options();
-                let current = state.filters().color.as_deref();
-                let selected = options.iter().position(|(o, _)| o.as_deref() == current);
-                let out = ListBox::new("Cor", options.len(), selected)
-                    .default_focus()
-                    .show(ui, |ui, i, selected| {
-                        let (option, count) = &options[i];
-                        ui.horizontal(|ui| {
-                            color_swatch(ui, option.as_deref());
-                            let label =
-                                format!("{} ({})", option.as_deref().unwrap_or("Todas"), count);
-                            ui.add(egui::Button::selectable(selected, label).sense(Sense::CLICK))
-                                .clicked()
-                        })
-                        .inner
-                    });
-                if let Some(i) = out.picked {
-                    event = Some(Action::SetColorFilter(i));
-                }
-                ui.add_space(4.0);
-                let video = |action| key_for(Place::Video, action).unwrap_or_default().0;
-                ui.weak(format!(
-                    "{} {} trocam o vídeo · {} galeria · {} limpa tudo · {} ou Esc fecha",
-                    video(Action::Prev),
-                    video(Action::Next),
-                    video(Action::ToggleGallery),
-                    own_key(Win::Filters, Action::ClearFilters),
-                    own_key(Win::Filters, Action::ToggleFilterPanel),
-                ));
-                ui.separator();
-            } else {
-                ui.label("As cores dos vídeos desta pasta ainda não foram analisadas.");
-                ui.weak("A análise fica nas configurações (Ctrl+,), aba Análise de vídeos.");
-            }
-            if let Some((done, total)) = analyzing {
-                ui.weak(format!("Analisando os vídeos… {} de {}", done, total));
-            }
-        });
+            ui.add_space(4.0);
+            let video = |action| key_for(Place::Video, action).unwrap_or_default().0;
+            ui.weak(format!(
+                "{} {} trocam o vídeo · {} galeria · {} limpa tudo · {} ou Esc fecha",
+                video(Action::Prev),
+                video(Action::Next),
+                video(Action::ToggleGallery),
+                own_key(Win::Filters, Action::ClearFilters),
+                own_key(Win::Filters, Action::ToggleFilterPanel),
+            ));
+            ui.separator();
+        } else {
+            ui.label("As cores dos vídeos desta pasta ainda não foram analisadas.");
+            ui.weak("A análise fica nas configurações (Ctrl+,), aba Análise de vídeos.");
+        }
+        if let Some((done, total)) = analyzing {
+            ui.weak(format!("Analisando os vídeos… {} de {}", done, total));
+        }
+    });
     event
 }
 
@@ -791,6 +799,33 @@ pub(super) const SECTION_GAP: f32 = 12.0;
 /// [`super::WINDOW_KEYS`]).
 fn own_key(win: Win, action: Action) -> String {
     key_for(Place::Window(win), action).unwrap_or_default().0
+}
+
+/// Quanto do título de uma janela fica na tela quando ela é arrastada para
+/// baixo.
+const TITLE_LEFT_VISIBLE: f32 = 36.0;
+
+/// A janela `window` (de id `name`) pode ser arrastada para baixo até
+/// sobrar na tela só o título dela (por onde se arrasta de volta), para ver
+/// a letra grande, ou o vídeo, atrás; para cima e para os lados, só até a
+/// borda da janela do app. O egui só deixa a janela inteira dentro do
+/// retângulo dado: ele desce, abaixo da tela, a altura da janela (a do
+/// quadro anterior) menos o título.
+pub(super) fn draggable_down<'a>(
+    window: egui::Window<'a>,
+    ctx: &egui::Context,
+    name: &str,
+) -> egui::Window<'a> {
+    let id = window_id(name);
+    let mut limits = ctx.content_rect();
+    let height = ctx.memory(|m| m.area_rect(id)).map_or(0.0, |r| r.height());
+    limits.max.y += (height - TITLE_LEFT_VISIBLE).max(0.0);
+    window.id(id).constrain_to(limits)
+}
+
+/// O id de uma janela que pode descer (ver [`draggable_down`]).
+pub(super) fn window_id(name: &str) -> egui::Id {
+    egui::Id::unique(("janela", name))
 }
 
 fn section_title(ui: &mut egui::Ui, title: &str, key: Option<&str>) {
@@ -1092,6 +1127,45 @@ mod keyboard_tests {
     fn press(h: &mut Harness<Fonts>, key: Key) {
         h.key_press(key);
         h.run();
+    }
+
+    #[test]
+    /// A janela de fonte desce pelo título até sobrar só ele na tela (para
+    /// ver a letra grande atrás), e não some.
+    fn janela_de_fonte_desce_ate_sobrar_o_titulo() {
+        let mut h = fonts_harness();
+        h.run();
+        let screen = h.ctx.content_rect();
+        let window = || window_id("fonte");
+        let height = h.ctx.memory(|m| m.area_rect(window())).unwrap().height();
+        assert!(height > TITLE_LEFT_VISIBLE + 100.0);
+        // No título, ao lado do nome
+        let from =
+            h.ctx.memory(|m| m.area_rect(window())).unwrap().left_top() + Vec2::new(200.0, 12.0);
+        let to = from + Vec2::new(0.0, 5000.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(from));
+        h.step();
+        h.event(button(from, true));
+        h.step();
+        for step in 1..=10 {
+            h.event(egui::Event::PointerMoved(
+                from + (to - from) * step as f32 / 10.0,
+            ));
+            h.step();
+        }
+        h.event(button(to, false));
+        h.run();
+        let rect = h.ctx.memory(|m| m.area_rect(window())).unwrap();
+        assert!(
+            (rect.top() - (screen.bottom() - TITLE_LEFT_VISIBLE)).abs() < 1.0,
+            "{rect:?} em {screen:?}"
+        );
     }
 
     #[test]
