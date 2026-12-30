@@ -7,6 +7,7 @@
 //! - [`settings`]: a janela de configurações;
 //! - [`gallery`]: a grade da galeria;
 //! - [`keys`]: o mapa de teclas;
+//! - [`shortcuts`]: a tabela dos atalhos (teclas, ajuda e rodapé);
 //! - [`widgets`]: lista, opções e combo com o teclado de um app de desktop.
 
 mod gallery;
@@ -15,6 +16,7 @@ mod keys;
 mod panels;
 mod scene;
 mod settings;
+mod shortcuts;
 mod widgets;
 
 pub use gallery::*;
@@ -23,6 +25,7 @@ pub use keys::*;
 pub use panels::*;
 pub use scene::*;
 pub use settings::*;
+pub use shortcuts::*;
 pub use widgets::*;
 
 use crate::curation::Status;

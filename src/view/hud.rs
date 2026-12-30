@@ -4,15 +4,13 @@
 
 use super::*;
 
-pub(super) fn kbd_job(job: &mut LayoutJob, key: &str) {
+pub(super) fn kbd_job(job: &mut LayoutJob, key: &str, files: Files) {
     // As teclas que mexem nos arquivos se destacam: verde as que gravam
     // arquivos novos, vermelho a que apaga
-    let background = if FILES_CREATE.contains(&key) {
-        KBD_CREATES
-    } else if FILES_DELETE.contains(&key) {
-        KBD_DELETES
-    } else {
-        KBD_BG
+    let background = match files {
+        Files::Creates => KBD_CREATES,
+        Files::Deletes => KBD_DELETES,
+        Files::None => KBD_BG,
     };
     job.append(
         &format!(" {} ", key),
@@ -45,7 +43,7 @@ pub(super) fn key_button(
     active_text: Color32,
 ) -> egui::Button<'static> {
     let mut job = LayoutJob::default();
-    kbd_job(&mut job, key);
+    kbd_job(&mut job, key, Files::None);
     let text_color = if active.is_some() {
         active_text
     } else {
@@ -66,156 +64,70 @@ pub(super) fn key_button(
     b
 }
 
-/// Teclas que gravam arquivos novos (as cópias), em verde.
-const FILES_CREATE: &[&str] = &["Shift+C", "Shift+S"];
-/// Teclas que apagam arquivos, em vermelho.
-const FILES_DELETE: &[&str] = &["Shift+X"];
-
-/// Título da seção dos atalhos que criam ou apagam arquivos (a janela de
-/// atalhos põe a legenda das cores ao lado).
-pub const FILES_SECTION: &str = "Arquivos";
-
-/// Uma linha da lista de atalhos: as teclas (ou cliques) e o que fazem.
-pub type Shortcut = (&'static [&'static str], &'static str);
-
-/// Todos os atalhos, por assunto: a janela de atalhos (? ou F1) mostra
-/// esta lista, e o rodapé só os principais ([`FOOTER_SHORTCUTS`]).
-pub const SHORTCUTS: &[(&str, &[Shortcut])] = &[
-    (
-        "Vídeos e marcações",
-        &[
-            (&["←", "→"], "Trocar de vídeo"),
-            (&["Espaço"], "Selecionar (favorito)"),
-            (&["x"], "Marcar para excluir"),
-            (&["e"], "Tag escurecer"),
-            (&["d"], "Tag devagar"),
-            (&["c"], "Tag contador"),
-            (&["b"], "Tag letra-preta (letra preta neste vídeo)"),
-            (&["f"], "Filtros"),
-            (&["/"], "Buscar pelo nome"),
-            (&["Shift+F"], "Desligar todos os filtros (e a busca)"),
-            (&["Ctrl+O"], "Trocar a pasta dos vídeos"),
-            (&["Ctrl+,"], "Configurações"),
-        ],
-    ),
-    (
-        FILES_SECTION,
-        &[
-            (&["Shift+C"], "Gravar uma cópia mais leve do vídeo"),
-            (&["Shift+S"], "Gravar uma cópia sem som do vídeo"),
-            (&["Shift+X"], "Apagar os excluídos (vão para a lixeira)"),
-        ],
-    ),
-    (
-        "Letra e slides",
-        &[
-            (&["↑", "↓"], "Estilo da letra: normal, sombra, borda"),
-            (&["l"], "Esconder / mostrar a letra"),
-            (&["t"], "Menu de texto: editar, fonte, slides, temporizador"),
-            (&["PgDn", "PgUp"], "Próximo / anterior slide"),
-        ],
-    ),
-    (
-        "Tela e projeção",
-        &[
-            (&["h"], "Modo de exibição: tudo, só indicadores, só vídeo"),
-            (
-                &["Shift"],
-                "Segurado: espia os indicadores nos modos discretos",
-            ),
-            (&["s"], "Preencher a tela / tamanho original"),
-            (&["p"], "Barra de progresso"),
-            (&["j"], "Tocar a emenda do loop"),
-            (&["m"], "Monitores da projeção"),
-            (&["F11"], "Projetar / parar"),
-            (&["v"], "Ver como na tela simulada / na tela real"),
-            (&["r"], "Tela simulada: o maior possível / tamanho real"),
-            (&["Ctrl+M"], "Diagnóstico das telas"),
-            (
-                &["Esc"],
-                "Voltar um passo (fecha a janela aberta, sai da galeria...)",
-            ),
-            (
-                &["Tab", "Shift+Tab"],
-                "Nas janelas: de um controle a outro (setas trocam a escolha)",
-            ),
-            (&["?", "F1"], "Esta lista de atalhos"),
-        ],
-    ),
-    (
-        "Galeria",
-        &[
-            (&["g"], "Abrir / fechar a galeria"),
-            (&["Setas"], "Escolher o vídeo"),
-            (&["Enter"], "Abrir o vídeo escolhido"),
-            (&["PgUp", "PgDn"], "Página anterior / seguinte"),
-            (&["Home", "End"], "Primeiro / último vídeo"),
-            (
-                &["+", "−"],
-                "Miniaturas maiores / menores (também com Ctrl)",
-            ),
-        ],
-    ),
-    (
-        "Mouse",
-        &[
-            (&["Clique"], "Na galeria, escolhe o vídeo"),
-            (&["Dois cliques"], "Na galeria, abre o vídeo"),
-            (
-                &["Ctrl+Clique"],
-                "Mostra o vídeo no gerenciador de arquivos",
-            ),
-            (
-                &["Shift+Clique"],
-                "Mostra os vídeos filtrados no gerenciador de arquivos",
-            ),
-        ],
-    ),
-];
-
 /// Os atalhos do rodapé: só os principais, para caber numa linha mesmo em
 /// telas de notebook (o resto fica na janela de atalhos).
-const FOOTER_SHORTCUTS: &[Shortcut] = &[
-    (&["←", "→"], "Trocar"),
-    (&["m"], "Monitores"),
-    (&["Ctrl+,"], "Configurações"),
-    (&["?"], "Atalhos"),
+pub(super) const FOOTER: &[(&[Action], &str)] = &[
+    (&[Action::Prev, Action::Next], "Trocar"),
+    (&[Action::ToggleMonitorPanel], "Monitores"),
+    (&[Action::ToggleSettingsPanel], "Configurações"),
+    (&[Action::ToggleHelpPanel], "Atalhos"),
 ];
 
 /// O rodapé sem vídeos (nenhuma pasta aberta, ou uma pasta vazia): no lugar
 /// de trocar de vídeo, abrir uma pasta.
-const FOOTER_SHORTCUTS_EMPTY: &[Shortcut] = &[
-    (&["Ctrl+O"], "Abrir uma pasta"),
-    (&["m"], "Monitores"),
-    (&["Ctrl+,"], "Configurações"),
-    (&["?"], "Atalhos"),
+pub(super) const FOOTER_EMPTY: &[(&[Action], &str)] = &[
+    (&[Action::ChangeFolder], "Abrir uma pasta"),
+    (&[Action::ToggleMonitorPanel], "Monitores"),
+    (&[Action::ToggleSettingsPanel], "Configurações"),
+    (&[Action::ToggleHelpPanel], "Atalhos"),
 ];
 
 /// As teclas de um atalho como no rodapé: cada uma num "botão" escuro.
-pub(super) fn keys_job(job: &mut LayoutJob, keys: &[&str], color: Color32) {
+pub(super) fn keys_job(job: &mut LayoutJob, keys: &[String], files: Files, color: Color32) {
     for (k, key) in keys.iter().enumerate() {
         if k > 0 {
             text_job(job, " ", color, 0.0);
         }
-        kbd_job(job, key);
+        kbd_job(job, key, files);
     }
+}
+
+/// As teclas de `actions` em `place`, cada uma num "botão" escuro, e o
+/// nome: um item do rodapé.
+pub(super) fn footer_job(
+    job: &mut LayoutJob,
+    place: Place,
+    actions: &[Action],
+    label: &str,
+    color: Color32,
+) {
+    for (k, action) in actions.iter().enumerate() {
+        if k > 0 {
+            text_job(job, " ", color, 0.0);
+        }
+        let (key, files) = key_for(place, *action).unwrap_or_default();
+        kbd_job(job, &key, files);
+    }
+    text_job(job, label, color, 6.0);
+}
+
+/// A tecla de marcar como `status` (os botões da barra).
+fn status_key(status: Status) -> String {
+    key_for(Place::Video, Action::ToggleStatus(status))
+        .unwrap_or_default()
+        .0
 }
 
 /// Dicas de atalho, um item por label para que a quebra de linha (em janelas
 /// estreitas) nunca separe a tecla do nome.
 pub(super) fn shortcuts(ui: &mut egui::Ui, has_videos: bool) {
     let gray = Color32::from_gray(230);
-    let items = if has_videos {
-        FOOTER_SHORTCUTS
-    } else {
-        FOOTER_SHORTCUTS_EMPTY
-    };
+    let items = if has_videos { FOOTER } else { FOOTER_EMPTY };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
-        for (i, (keys, label)) in items.iter().enumerate() {
+        for (i, (actions, label)) in items.iter().enumerate() {
             let mut job = LayoutJob::default();
-            keys_job(&mut job, keys, gray);
-            text_job(&mut job, label, gray, 6.0);
+            footer_job(&mut job, Place::Video, actions, label, gray);
             if i + 1 < items.len() {
                 text_job(&mut job, "  |  ", gray, 0.0);
             }
@@ -596,10 +508,10 @@ pub fn draw_hud(
                             // Sides desenha o lado direito da direita para a esquerda
                             let mark = state.current_mark();
                             for (i, tag) in state.tags().iter().enumerate().rev() {
-                                let key = crate::state::tag_key(tag).unwrap_or("");
+                                let key = tag_key(tag).unwrap_or_default();
                                 let active = mark.has_tag(tag).then_some(TEAL);
                                 if ui
-                                    .add(key_button(key, tag, active, Color32::WHITE))
+                                    .add(key_button(&key, tag, active, Color32::WHITE))
                                     .clicked()
                                 {
                                     actions.push(Action::ToggleTag(i));
@@ -607,9 +519,10 @@ pub fn draw_hud(
                             }
                             let excluir = mark.status == Some(Status::Excluir);
                             let label = if excluir { "✕ Excluir" } else { "Excluir" };
+                            let key = status_key(Status::Excluir);
                             if ui
                                 .add(key_button(
-                                    "x",
+                                    &key,
                                     label,
                                     excluir.then_some(RED),
                                     Color32::WHITE,
@@ -624,9 +537,10 @@ pub fn draw_hud(
                             } else {
                                 "☆ Selecionar"
                             };
+                            let key = status_key(Status::Selecionado);
                             if ui
                                 .add(key_button(
-                                    "Espaço",
+                                    &key,
                                     label,
                                     sel.then_some(YELLOW),
                                     Color32::BLACK,
@@ -1242,8 +1156,9 @@ pub fn draw_menu(ctx: &egui::Context, menu: &Menu, timer: bool, interval: f64) {
                     match menu {
                         Menu::None => {}
                         Menu::Text => {
+                            let t = key_for(Place::Video, Action::OpenTextMenu).unwrap_or_default().0;
                             ui.label(
-                                RichText::new("t  Texto da letra")
+                                RichText::new(format!("{t}  Texto da letra"))
                                     .size(16.0)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -1255,21 +1170,18 @@ pub fn draw_menu(ctx: &egui::Context, menu: &Menu, timer: bool, interval: f64) {
                                 "Ligar o temporizador"
                             };
                             let set_interval = format!("Intervalo dos slides (agora {interval})");
-                            let items: [(&str, &str); 6] = [
-                                ("e", "Editar o texto"),
-                                ("f", "Fonte"),
-                                ("n", "Próximo slide"),
-                                ("p", "Slide anterior"),
-                                ("t", timer_label),
-                                ("i", &set_interval),
-                            ];
                             egui::Grid::new("menu-itens")
                                 .num_columns(2)
                                 .spacing(Vec2::new(12.0, 6.0))
                                 .show(ui, |ui| {
-                                    for (key, label) in items {
+                                    for item in TEXT_MENU {
+                                        let label = match item.action() {
+                                            Some(Action::ToggleSlideTimer) => timer_label,
+                                            Some(Action::StartIntervalInput) => &set_interval,
+                                            _ => item.description,
+                                        };
                                         let mut job = LayoutJob::default();
-                                        kbd_job(&mut job, key);
+                                        keys_job(&mut job, &item.keys(), item.files, Color32::WHITE);
                                         ui.label(job);
                                         ui.label(RichText::new(label).size(15.0).color(Color32::WHITE));
                                         ui.end_row();
@@ -1409,4 +1321,33 @@ pub fn draw_toast(ctx: &egui::Context, text: &str) {
                     );
                 });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    /// O rodapé, o da galeria e os botões da barra pedem as teclas à
+    /// tabela de atalhos: nenhum fica sem tecla.
+    fn rodape_e_botoes_tem_tecla() {
+        let footers = [
+            (Place::Video, FOOTER),
+            (Place::Video, FOOTER_EMPTY),
+            (Place::Gallery, super::super::gallery::GALLERY_FOOTER),
+        ];
+        for (place, items) in footers {
+            for (actions, label) in items {
+                for action in *actions {
+                    assert!(key_for(place, *action).is_some(), "{label}: {action:?}");
+                }
+            }
+        }
+        assert_eq!(status_key(Status::Excluir), "x");
+        assert_eq!(status_key(Status::Selecionado), "Espaço");
+        for tag in crate::curation::DEFAULT_TAGS {
+            assert!(tag_key(tag).is_some(), "{tag}");
+        }
+        assert_eq!(key_for(Place::Video, Action::OpenTextMenu).unwrap().0, "t");
+    }
 }

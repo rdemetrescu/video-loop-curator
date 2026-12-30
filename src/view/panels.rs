@@ -591,9 +591,9 @@ pub fn app_version() -> &'static str {
 pub fn draw_help_panel(ctx: &egui::Context, open: &mut bool) {
     // Só a área acima da barra: a janela não cobre a barra
     let screen = free_rect(ctx);
-    let sections = super::SHORTCUTS;
+    let sections = super::SECTIONS;
     // Seções de cada coluna, com alturas parecidas
-    let columns: Vec<&[(&str, &[super::Shortcut])]> = if screen.width() >= 1500.0 {
+    let columns: Vec<&[super::Section]> = if screen.width() >= 1500.0 {
         vec![&sections[..2], &sections[2..4], &sections[4..]]
     } else if screen.width() >= 1100.0 {
         vec![&sections[..3], &sections[3..]]
@@ -775,26 +775,28 @@ fn help_window_id() -> egui::Id {
     egui::Id::unique("janela-atalhos")
 }
 
-fn help_sections(ui: &mut egui::Ui, sections: &[(&str, &[super::Shortcut])]) {
-    for (i, (title, items)) in sections.iter().enumerate() {
+fn help_sections(ui: &mut egui::Ui, sections: &[super::Section]) {
+    for (i, section) in sections.iter().enumerate() {
         if i > 0 {
             ui.add_space(SECTION_GAP - 4.0);
         }
         // Na seção dos arquivos, a legenda das cores das teclas
-        let legend = (*title == super::FILES_SECTION).then_some("verde cria · vermelho apaga");
-        section_title(ui, title, legend);
-        egui::Grid::new(("atalhos", *title))
+        let legend = section
+            .touches_files()
+            .then_some("verde cria · vermelho apaga");
+        section_title(ui, section.title, legend);
+        egui::Grid::new(("atalhos", section.title))
             .num_columns(2)
             // Mesma largura mínima para a coluna das teclas em todas as
             // seções: as descrições ficam alinhadas uma embaixo da outra
             .min_col_width(110.0)
             .spacing([12.0, 2.0])
             .show(ui, |ui| {
-                for (keys, label) in items.iter() {
+                for s in section.shortcuts {
                     let mut job = egui::text::LayoutJob::default();
-                    super::keys_job(&mut job, keys, TEXT_COLOR);
+                    super::keys_job(&mut job, &s.keys(), s.files, TEXT_COLOR);
                     ui.label(job);
-                    ui.label(*label);
+                    ui.label(s.description);
                     ui.end_row();
                 }
             });

@@ -32,10 +32,10 @@ use std::{env, path::PathBuf, process};
 fn print_help() {
     // As teclas: a mesma lista da janela de atalhos (? ou F1)
     let mut keys = String::new();
-    for (title, items) in view::SHORTCUTS {
-        keys += &format!("\n{title}:\n");
-        for (k, what) in *items {
-            keys += &format!("  {:<14} {what}\n", k.join(" "));
+    for section in view::SECTIONS {
+        keys += &format!("\n{}:\n", section.title);
+        for s in section.shortcuts {
+            keys += &format!("  {:<14} {}\n", s.keys().join(" "), s.description);
         }
     }
     println!(

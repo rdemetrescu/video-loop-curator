@@ -175,7 +175,7 @@ aparecem em verde, e a que apaga, em vermelho)
 | ↑ ↓ | Estilo da letra: normal → sombra → borda |
 | l | Esconde / mostra a letra (na tela normal e na galeria) |
 | t | Menu de texto (veja A letra): **e** editar o texto, **f** fonte, **n** / **p** próximo / anterior slide, **t** liga/desliga o temporizador, **i** intervalo dos slides |
-| PageDown / PageUp | Próximo / anterior slide (é o que o passador de slides sem fio manda) |
+| PgDn / PgUp | Próximo / anterior slide (é o que o passador de slides sem fio manda) |
 
 **Tela e projeção**
 
@@ -501,7 +501,7 @@ com miniaturas pequenas, os selos e as marcações diminuem junto.
 | Tecla | Na galeria |
 |---|---|
 | Setas (ou um clique) | Escolhem o vídeo (passando da borda, vira a página) |
-| PageUp / PageDown, Home / End | Página anterior / seguinte, primeiro / último vídeo |
+| PgUp / PgDn, Home / End | Página anterior / seguinte, primeiro / último vídeo |
 | + / − (ou Ctrl++ / Ctrl+−) | Miniaturas maiores ou menores: 2x2, 3x2, 4x3 (padrão), 5x4, 6x4, 8x6, 10x8. O app lembra a grade escolhida para a próxima vez |
 | Enter (ou dois cliques) | Abre o vídeo em tamanho real; Esc volta para a grade |
 | Espaço, x, e, d, c, b | Marcam o vídeo selecionado, como na tela normal |

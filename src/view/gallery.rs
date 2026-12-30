@@ -365,17 +365,9 @@ pub(super) fn draw_gallery_bar(
                             ui.label(RichText::new(err).color(ERROR_RED));
                         }
                         let mut job = LayoutJob::default();
-                        for (keys, label) in [
-                            ("Setas", "Escolher"),
-                            ("Enter", "Abrir"),
-                            ("PgUp PgDn", "Página"),
-                            ("+ −", "Grade"),
-                            ("g", "Voltar"),
-                            ("?", "Atalhos"),
-                        ] {
+                        for (actions, label) in GALLERY_FOOTER {
                             text_job(&mut job, "  ", gray, 0.0);
-                            kbd_job(&mut job, keys);
-                            text_job(&mut job, label, gray, 6.0);
+                            footer_job(&mut job, Place::Gallery, actions, label, gray);
                         }
                         ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
                     });
@@ -383,3 +375,12 @@ pub(super) fn draw_gallery_bar(
         });
     note_bottom_bar(ctx, shown.response.rect);
 }
+/// O rodapé da galeria: as teclas dela.
+pub(super) const GALLERY_FOOTER: &[(&[Action], &str)] = &[
+    (&[Action::GridMove(1, 0)], "Escolher"),
+    (&[Action::OpenSelected], "Abrir"),
+    (&[Action::GridPage(-1), Action::GridPage(1)], "Página"),
+    (&[Action::GridZoom(1), Action::GridZoom(-1)], "Grade"),
+    (&[Action::ToggleGallery], "Voltar"),
+    (&[Action::ToggleHelpPanel], "Atalhos"),
+];

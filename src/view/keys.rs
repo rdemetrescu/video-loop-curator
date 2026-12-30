@@ -1,4 +1,5 @@
-//! Mapa de teclas: converte as teclas apertadas em [`Action`]s.
+//! Mapa de teclas: converte as teclas apertadas em [`Action`]s (as teclas
+//! do vídeo, da galeria e do menu t vêm da tabela de [`super::shortcuts`]).
 
 use super::*;
 use crate::state::CursorMove;
@@ -184,17 +185,7 @@ fn menu_actions(i: &egui::InputState, menu: &Menu) -> Vec<Action> {
                     Menu::None => {}
                     Menu::Text => {
                         out.push(Action::CloseMenu);
-                        let plain = !modifiers.ctrl && !modifiers.alt;
-                        let action = match key {
-                            Key::E if plain => Some(Action::ToggleTextPanel),
-                            Key::F if plain => Some(Action::ToggleFontPanel),
-                            Key::N if plain => Some(Action::NextSlide),
-                            Key::P if plain => Some(Action::PrevSlide),
-                            Key::T if plain => Some(Action::ToggleSlideTimer),
-                            Key::I if plain => Some(Action::StartIntervalInput),
-                            _ => None,
-                        };
-                        out.extend(action);
+                        out.extend(action_for(Place::TextMenu, *key, *modifiers, false));
                     }
                     Menu::Interval(_) | Menu::Search(_) => {
                         let search = matches!(menu, Menu::Search(_));
@@ -234,10 +225,14 @@ pub fn input_actions(ctx: &egui::Context, keys: Keys, menu: &Menu) -> Vec<Action
     match keys {
         Keys::Window(win) => window_actions(ctx, win),
         Keys::Main | Keys::Gallery => {
-            let grid = keys == Keys::Gallery;
+            let place = if keys == Keys::Gallery {
+                Place::Gallery
+            } else {
+                Place::Video
+            };
             let actions = ctx.input(|i| {
                 pressed(i)
-                    .flat_map(|(key, m, repeat)| main_key(key, m, repeat, grid))
+                    .filter_map(|(key, m, repeat)| action_for(place, key, m, repeat))
                     .collect()
             });
             // Espaço é o atalho de selecionar: tira a tecla da fila, para
@@ -298,7 +293,8 @@ fn is_navigation(key: Key) -> bool {
 /// Tab, Espaço e Enter ficam com os controles dela (os componentes de
 /// `widgets` as tratam ao desenhar). Aqui só viram ações o Esc, as teclas
 /// que a janela anuncia (a, t, l nos filtros; 1 a 9, v, r nos monitores...),
-/// a tecla que abriu a janela (que a fecha), ?/F1 e os atalhos com Ctrl.
+/// a tecla que abriu a janela (que a fecha), ?/F1 e os atalhos com Ctrl
+/// (os de [`Scope::Everywhere`]).
 /// As outras não fazem nada: não passam para o vídeo atrás.
 pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
     // O Esc com um combo aberto fecha só o combo (o egui cuida dele)
@@ -311,7 +307,7 @@ pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
             let ctrl = m.ctrl || m.command || m.mac_cmd;
             let plain = !ctrl && !m.alt && !m.shift;
             let action = match key {
-                _ if ctrl || m.alt => ctrl_key(key, m, repeat),
+                _ if ctrl || m.alt => action_for(Place::Window, key, m, repeat),
                 Key::Escape if popup => None,
                 Key::Escape => Some(Action::Escape),
                 // Sem nada com foco, a primeira seta entra nos controles
@@ -330,8 +326,9 @@ pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
                 }
                 _ if is_navigation(key) => None,
                 _ if repeat => None,
-                _ if is_help(key, m) => Some(Action::ToggleHelpPanel),
-                _ => window_key(win, key, m, plain),
+                // ?/F1 (os atalhos que valem também nas janelas)
+                _ => action_for(Place::Window, key, m, false)
+                    .or_else(|| window_key(win, key, m, plain)),
             };
             out.extend(action);
         }
@@ -375,94 +372,6 @@ fn monitor_number(key: Key) -> Option<usize> {
         Key::Num9,
     ];
     NUMBERS.iter().position(|k| *k == key).map(|i| i + 1)
-}
-
-/// Os atalhos com Ctrl que valem em qualquer lugar: M o diagnóstico das
-/// telas, O trocar a pasta e vírgula as configurações.
-fn ctrl_key(key: Key, m: egui::Modifiers, repeat: bool) -> Option<Action> {
-    let ctrl = m.ctrl || m.command || m.mac_cmd;
-    if !ctrl || m.alt || m.shift || repeat {
-        return None;
-    }
-    match key {
-        Key::M => Some(Action::ToggleIdentify),
-        Key::O => Some(Action::ChangeFolder),
-        Key::Comma => Some(Action::ToggleSettingsPanel),
-        _ => None,
-    }
-}
-
-/// ? (no teclado brasileiro, Shift+/) ou F1: a lista de atalhos.
-fn is_help(key: Key, m: egui::Modifiers) -> bool {
-    matches!(key, Key::Questionmark | Key::F1) || (key == Key::Slash && m.shift)
-}
-
-/// Os atalhos do vídeo e da galeria (nenhuma janela aberta).
-fn main_key(key: Key, m: egui::Modifiers, repeat: bool, grid: bool) -> Vec<Action> {
-    let ctrl = m.ctrl || m.command || m.mac_cmd;
-    if ctrl || m.alt {
-        // Ctrl++ / Ctrl+−: a grade da galeria, como o zoom dos navegadores
-        // (o + pede Shift em muitos teclados)
-        if ctrl && !m.alt && grid {
-            match key {
-                Key::Plus | Key::Equals => return vec![Action::GridZoom(1)],
-                Key::Minus => return vec![Action::GridZoom(-1)],
-                _ => {}
-            }
-        }
-        return ctrl_key(key, m, repeat).into_iter().collect();
-    }
-    let action = match key {
-        Key::ArrowRight if grid => Some(Action::GridMove(1, 0)),
-        Key::ArrowLeft if grid => Some(Action::GridMove(-1, 0)),
-        Key::ArrowDown if grid => Some(Action::GridMove(0, 1)),
-        Key::ArrowUp if grid => Some(Action::GridMove(0, -1)),
-        Key::PageDown if grid => Some(Action::GridPage(1)),
-        Key::PageUp if grid => Some(Action::GridPage(-1)),
-        // Passador de slides sem fio (manda PageDown / PageUp)
-        Key::PageDown => Some(Action::NextSlide),
-        Key::PageUp => Some(Action::PrevSlide),
-        Key::ArrowRight => Some(Action::Next),
-        Key::ArrowLeft => Some(Action::Prev),
-        _ if repeat => None, // só as setas (e PageUp/Down) repetem
-        Key::Home if grid => Some(Action::GridHome),
-        Key::End if grid => Some(Action::GridEnd),
-        Key::Enter if grid => Some(Action::OpenSelected),
-        Key::Plus | Key::Equals if grid => Some(Action::GridZoom(1)),
-        Key::Minus if grid => Some(Action::GridZoom(-1)),
-        Key::G => Some(Action::ToggleGallery),
-        Key::L => Some(Action::ToggleLyrics),
-        Key::ArrowUp => Some(Action::NextLyricsEffect),
-        Key::ArrowDown => Some(Action::PrevLyricsEffect),
-        Key::Space => Some(Action::ToggleStatus(Status::Selecionado)),
-        Key::X if m.shift => Some(Action::TogglePurgePanel),
-        Key::X => Some(Action::ToggleStatus(Status::Excluir)),
-        Key::E => Some(Action::ToggleTagNamed(TAG_ESCURECER)),
-        Key::D => Some(Action::ToggleTagNamed(TAG_DEVAGAR)),
-        Key::C if m.shift => Some(Action::Compress),
-        Key::C => Some(Action::ToggleTagNamed(TAG_CONTADOR)),
-        // Shift+F limpa os filtros (de qualquer lugar); f abre a janela
-        Key::F if m.shift => Some(Action::ClearFilters),
-        Key::F => Some(Action::ToggleFilterPanel),
-        // t: menu de texto/letra
-        Key::T if !m.shift => Some(Action::OpenTextMenu),
-        Key::B => Some(Action::ToggleTagNamed(TAG_LETRA_PRETA)),
-        Key::H => Some(Action::CycleDisplayMode),
-        Key::S if m.shift => Some(Action::Mute),
-        Key::S => Some(Action::ToggleFill),
-        Key::M => Some(Action::ToggleMonitorPanel),
-        Key::P => Some(Action::ToggleProgress),
-        Key::J => Some(Action::PlaySeam),
-        Key::F11 => Some(Action::ToggleProjection),
-        Key::R => Some(Action::ToggleSimulatedSize),
-        Key::V => Some(Action::ToggleSimulation),
-        _ if is_help(key, m) => Some(Action::ToggleHelpPanel),
-        // /: busca pelo nome
-        Key::Slash => Some(Action::StartSearch),
-        Key::Escape => Some(Action::Escape),
-        _ => None,
-    };
-    action.into_iter().collect()
 }
 
 #[cfg(test)]

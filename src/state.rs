@@ -170,18 +170,6 @@ pub struct GalleryPage {
     pub pages: usize,
 }
 
-/// Tecla de atalho de cada tag padrão. Tags extras (criadas no
-/// curadoria.json) não têm tecla: só o botão no rodapé.
-pub fn tag_key(tag: &str) -> Option<&'static str> {
-    match tag {
-        TAG_ESCURECER => Some("e"),
-        TAG_DEVAGAR => Some("d"),
-        TAG_CONTADOR => Some("c"),
-        TAG_LETRA_PRETA => Some("b"),
-        _ => None,
-    }
-}
-
 /// Para onde vai o cursor de um campo (setas, Home, End).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CursorMove {
