@@ -9,6 +9,7 @@
 //! projeção a janela principal vira uma prévia redesenhada ~10x por segundo.
 
 mod current;
+mod display;
 mod gallery;
 mod panels;
 mod projection;
@@ -228,57 +229,27 @@ impl Core {
         show_errors: bool,
     ) {
         let ctx = ui.ctx().clone();
+        let window = self.display_window(&ctx, ui.max_rect());
         if self.session.panels.identify {
             // Cada janela identifica a própria tela (também a principal
             // durante a projeção) e compara o vídeo com ela
+            let (name, monitor) = self.session.projection.identify(&ctx);
+            let (title, target) = window.identify(name, monitor);
             let mut info = shown.info;
-            let (title, screen) = self.session.projection.identify(&ctx);
-            let sim = self.session.settings.simulated();
-            info.simulated = sim;
-            // Com a tela simulada, mostra ela (em amarelo), e o título diz qual
-            // é o monitor de verdade
-            info.screen = sim.or(screen);
-            let title = match (sim, screen) {
-                (Some(_), Some((w, h))) => format!("Tela simulada · {title} é {w}×{h}"),
-                (Some(_), None) => format!("Tela simulada · {title}"),
-                (None, _) => title,
-            };
+            target.apply(&mut info);
             let file = view::identify_file(&shown);
             let file = file.as_ref().map(|(c, n)| (c.as_str(), n.as_str()));
-            // Na projeção, dentro do retângulo da tela simulada, como o resto,
-            // com o tamanho dele na tela, em pixels: o da tela simulada só no
-            // tamanho real (r); ampliada, o de verdade (os selos do vídeo
-            // continuam comparando com a simulada)
-            let frame = self.simulated_frame(&ctx, ui.max_rect());
-            let title = match frame {
-                Some((rect, s)) => {
-                    let px = rect.size() * ctx.pixels_per_point();
-                    let shown = (px.x.round() as i32, px.y.round() as i32);
-                    info.screen = Some(shown);
-                    if shown == s {
-                        title
-                    } else {
-                        format!("{title} · ampliada de {}×{}", s.0, s.1)
-                    }
-                }
-                None => title,
-            };
-            in_frame(ui, frame.map(|(rect, _)| rect), |ui| {
-                view::draw_identify(ui, &title, &info, sim.is_some(), file)
+            let simulated = target.simulated.is_some();
+            in_frame(ui, target.frame, |ui| {
+                view::draw_identify(ui, &title, &info, simulated, file)
             });
             return;
         }
         let gallery = self
             .gallery
             .view(&self.session.state, self.session.settings.alerta_bitrate);
-        let info = &mut shown.info;
-        info.screen = self.session.projection.screen_for(&ctx);
-        info.simulated = self.session.settings.simulated();
-        info.simulated_exact = self
-            .session
-            .projection
-            .active
-            .then_some(self.session.simulated_exact);
+        let target = window.target();
+        target.apply(&mut shown.info);
         let playback_error = self.current.player().and_then(|p| p.last_error());
         let extra_error = if show_errors {
             self.player_error
@@ -290,14 +261,7 @@ impl Core {
             None
         };
         let peek = self.always_peek || self.peek.is_some();
-        // Na projeção com a tela simulada, tudo (vídeo, letra, barra) cabe
-        // num retângulo da tela simulada, com preto em volta: como ficaria
-        // na tela do culto
-        let frame = self.simulated_frame(&ctx, ui.max_rect());
-        if let Some((_, sim)) = frame {
-            info.screen = Some(sim);
-        }
-        let (mut clicked, bar) = in_frame(ui, frame.map(|(rect, _)| rect), |ui| {
+        let (mut clicked, bar) = in_frame(ui, target.frame, |ui| {
             view::draw_main(
                 ui,
                 &self.session.state,
@@ -559,25 +523,19 @@ impl Core {
         }
     }
 
-    /// Na projeção com a tela simulada ligada: o retângulo dela dentro da
-    /// janela (`area`) e a resolução simulada. Na janela principal, nenhum: lá
-    /// só os selos comparam com ela.
-    fn simulated_frame(
-        &self,
-        ctx: &egui::Context,
-        area: egui::Rect,
-    ) -> Option<(egui::Rect, (i32, i32))> {
-        let sim = self.session.settings.simulated()?;
-        if ctx.viewport_id() == egui::ViewportId::ROOT {
-            return None;
-        }
-        let frame = view::simulated_frame(
+    /// O que se sabe da janela de `ctx`, de área `area`, para decidir com
+    /// que tela comparar e onde desenhar (ver [`display::Window`]).
+    fn display_window(&self, ctx: &egui::Context, area: egui::Rect) -> display::Window {
+        let projection = &self.session.projection;
+        display::Window {
+            projection: ctx.viewport_id() != egui::ViewportId::ROOT,
             area,
-            sim,
-            ctx.pixels_per_point(),
-            self.session.simulated_exact,
-        );
-        Some((frame, sim))
+            ppp: ctx.pixels_per_point(),
+            reference: projection.screen_for(ctx),
+            simulated: self.session.settings.simulated(),
+            exact: self.session.simulated_exact,
+            projecting: projection.active,
+        }
     }
 
     /// Mostra um aviso rápido na janela principal.
