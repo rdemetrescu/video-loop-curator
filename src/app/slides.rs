@@ -91,7 +91,12 @@ impl Slides {
 
     /// t t: liga/desliga o temporizador (e recomeça a contagem).
     pub(super) fn toggle_timer(&mut self) {
-        self.timer = !self.timer;
+        self.set_timer(!self.timer);
+    }
+
+    /// Liga ou desliga o temporizador, recomeçando a contagem.
+    pub(super) fn set_timer(&mut self, on: bool) {
+        self.timer = on;
         self.since = Instant::now();
     }
 }

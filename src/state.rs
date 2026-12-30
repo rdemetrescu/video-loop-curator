@@ -717,12 +717,10 @@ impl AppState {
         } else {
             self.store.load_curation(dir)?
         };
-        for n in names {
-            updated.videos.remove(n);
-        }
+        updated.forget(names);
         self.store
             .save_curation(dir, &updated)
-            .map_err(|e| format!("Falha ao salvar {}: {e}", crate::curation::CURATION_FILE))?;
+            .map_err(|e| crate::curation::save_failed(&e))?;
         if here {
             self.curation = updated;
         }

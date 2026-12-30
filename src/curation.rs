@@ -77,6 +77,13 @@ static EMPTY_MARK: Mark = Mark {
 };
 
 impl Curation {
+    /// Esquece as marcações destes vídeos (apagados).
+    pub fn forget(&mut self, names: &[String]) {
+        for n in names {
+            self.videos.remove(n);
+        }
+    }
+
     pub fn mark(&self, name: &str) -> Mark {
         self.mark_ref(name).clone()
     }
@@ -269,10 +276,13 @@ impl PurgePlan {
 /// `AppState`.
 pub fn forget_marks(video_dir: &Path, names: &[String]) -> Result<(), String> {
     let mut c = load_curation(video_dir)?;
-    for n in names {
-        c.videos.remove(n);
-    }
-    save_curation(video_dir, &c).map_err(|e| format!("Falha ao salvar {}: {}", CURATION_FILE, e))
+    c.forget(names);
+    save_curation(video_dir, &c).map_err(|e| save_failed(&e))
+}
+
+/// O aviso de quando não deu para gravar as marcações.
+pub fn save_failed(e: &dyn std::fmt::Display) -> String {
+    format!("Falha ao salvar {}: {}", CURATION_FILE, e)
 }
 
 /// `--purge` no terminal: mostra o plano, confirma e apaga de vez (sem

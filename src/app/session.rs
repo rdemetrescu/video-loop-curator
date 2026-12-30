@@ -21,7 +21,6 @@ use crate::style::LyricsStyle;
 use crate::video_info::{fmt_number, size_label};
 use crate::view::{self, Win};
 use std::path::PathBuf;
-use std::time::Instant;
 
 /// Tamanho máximo dos campos do menu: a busca pelo nome e o intervalo
 /// dos slides ("600" ou "2,5").
@@ -447,8 +446,7 @@ impl Session {
                         let mut style = self.state.style().clone();
                         style.slide_interval_secs = secs;
                         self.state.set_style(style);
-                        self.slides.timer = true;
-                        self.slides.since = Instant::now();
+                        self.slides.set_timer(true);
                         toast(
                             &mut out,
                             format!("Slides a cada {} · temporizador ligado", secs_label(secs)),
