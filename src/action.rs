@@ -91,7 +91,7 @@ pub enum Action {
     SetRatingFilter(RatingFilter),
     SetKindFilter(KindFilter),
     SetLoopFilter(LoopFilter),
-    /// Filtrar pela opção de cor `i` de [`AppState::color_options`].
+    /// Filtrar pela opção de cor `i` de [`crate::state::AppState::color_options`].
     SetColorFilter(usize),
     /// Ctrl+O: escolher outra pasta de vídeos.
     ChangeFolder,
