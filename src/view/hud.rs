@@ -190,23 +190,49 @@ pub(super) fn draw_palette(ui: &mut egui::Ui, colors: &crate::analysis::VideoAna
 /// `video`: se há um vídeo na tela. Na galeria sem nenhum quadrinho (nenhum
 /// vídeo passa pelos filtros), o vídeo atual não aparece, e os dados dele
 /// também não.
+/// O texto da linha de dados do vídeo, sem desenhar: o contador, os
+/// filtros ligados e o vídeo atual, ou por que não há nenhum.
+#[derive(Debug, PartialEq)]
+pub(super) struct InfoText {
+    /// "5 / 102"; "– / 102" com o atual fora do filtro.
+    pub counter: String,
+    /// Os filtros ligados: (rótulo, valor).
+    pub filters: Vec<(Option<&'static str>, String)>,
+    /// O vídeo atual, ou por que não há nenhum.
+    pub current: Result<String, &'static str>,
+}
+
+impl InfoText {
+    /// `video`: há um vídeo para mostrar (na galeria vazia, não).
+    pub(super) fn of(state: &AppState, video: bool) -> Self {
+        let current = match state.current_name().filter(|_| video) {
+            Some(name) => Ok(name.to_string()),
+            None if !state.has_folder() => Err("Nenhuma pasta aberta."),
+            None if state.video_names().is_empty() => Err("Nenhum vídeo encontrado nesta pasta."),
+            None => Err("Nenhum vídeo passa pelos filtros (Shift+F desliga todos)."),
+        };
+        InfoText {
+            counter: counter_label(state),
+            filters: state.filters().active(),
+            current,
+        }
+    }
+}
+
 pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, info: &VideoInfo, video: bool) {
+    let text = InfoText::of(state, video);
     egui::Frame::new()
         .fill(BLUE)
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(counter_label(state))
-                    .strong()
-                    .color(Color32::WHITE),
-            );
+            ui.label(RichText::new(&text.counter).strong().color(Color32::WHITE));
         });
     // Os filtros ligados: só a borda laranja, para chamar a atenção sem
     // parecer um alerta (os alertas laranja são cheios)
-    for (label, value) in state.filters().active() {
+    for (label, value) in &text.filters {
         let label = label.map(|l| (l, NOTE_COLOR, false));
-        outline_chip(ui, ORANGE, &[label, Some((&value, Color32::WHITE, true))]);
+        outline_chip(ui, ORANGE, &[label, Some((value, Color32::WHITE, true))]);
     }
     // A tela simulada ligada (v): em amarelo, como no Ctrl+M, para não
     // esquecer que os selos e a projeção não são os da tela de verdade. Na
@@ -232,27 +258,16 @@ pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, info: &VideoInfo, vi
         )
         .on_hover_text("v volta à tela real; na projeção, r troca o tamanho");
     }
-    let current = state.current_name().filter(|_| video);
-    if current.is_none() {
-        let text = if !state.has_folder() {
-            "Nenhuma pasta aberta."
-        } else if state.video_names().is_empty() {
-            "Nenhum vídeo encontrado nesta pasta."
-        } else {
-            "Nenhum vídeo passa pelos filtros (Shift+F desliga todos)."
-        };
-        ui.label(
-            RichText::new(text)
-                .strong()
-                .size(14.0)
-                .color(Color32::WHITE),
-        );
-        return;
-    }
+    let name = match text.current {
+        Ok(name) => name,
+        Err(why) => {
+            ui.label(RichText::new(why).strong().size(14.0).color(Color32::WHITE));
+            return;
+        }
+    };
     if let Some(colors) = state.current_colors() {
         draw_palette(ui, colors);
     }
-    let name = current.unwrap_or_default();
     ui.label(
         RichText::new(name)
             .strong()
@@ -1324,6 +1339,39 @@ pub fn draw_toast(ctx: &egui::Context, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::RatingFilter;
+    use crate::store::Memory;
+    use std::sync::Arc;
+
+    #[test]
+    /// O contador e por que não há vídeo, em cada caso.
+    fn texto_da_linha_de_dados() {
+        let none = AppState::without_folder(Arc::new(Memory::default()));
+        assert_eq!(
+            InfoText::of(&none, true).current,
+            Err("Nenhuma pasta aberta.")
+        );
+        assert_eq!(InfoText::of(&none, true).counter, "0 / 0");
+
+        let store = Arc::new(Memory::default().folder("pasta", &["a.mp4", "b.mp4"]));
+        let mut s = AppState::open(store, "pasta".into()).unwrap();
+        let text = InfoText::of(&s, true);
+        assert_eq!(
+            (text.counter.as_str(), text.current),
+            ("1 / 2", Ok("a.mp4".into()))
+        );
+        // Favoritado com o filtro "não avaliados": continua na tela, fora da conta
+        s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
+        s.apply(Action::ToggleStatus(Status::Selecionado));
+        let text = InfoText::of(&s, true);
+        assert_eq!(text.counter, "– / 1");
+        assert_eq!(text.filters, [(None, "Não avaliados".to_string())]);
+        s.apply(Action::SetRatingFilter(RatingFilter::Excluded));
+        assert_eq!(
+            InfoText::of(&s, true).current,
+            Err("Nenhum vídeo passa pelos filtros (Shift+F desliga todos).")
+        );
+    }
 
     #[test]
     /// O rodapé, o da galeria e os botões da barra pedem as teclas à
