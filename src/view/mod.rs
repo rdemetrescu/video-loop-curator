@@ -172,8 +172,7 @@ pub fn draw_main(
     gallery: Option<&GalleryView>,
     peek: bool,
     extra_error: Option<&str>,
-) -> Vec<Action> {
-    reset_bottom_bar(ui.ctx());
+) -> (Vec<Action>, BottomBar) {
     if let Some(gallery) = gallery {
         return draw_gallery(ui, state, shown, scene, gallery, peek, extra_error);
     }
@@ -198,22 +197,30 @@ pub fn draw_main(
     if resp.clicked() {
         actions.extend(reveal_click(ui));
     }
-    match state.display_mode() {
-        DisplayMode::Full => actions.extend(draw_hud(ui.ctx(), rect, state, shown, extra_error)),
+    let mut bar = BottomBar::default();
+    let indicators = match state.display_mode() {
+        DisplayMode::Full => {
+            let (clicked, hud) = draw_hud(ui.ctx(), rect, state, shown, extra_error);
+            actions.extend(clicked);
+            bar.note(hud);
+            None
+        }
         DisplayMode::Indicators => draw_indicators(ui.ctx(), rect, &shown.mark),
         DisplayMode::VideoOnly if peek => draw_indicators(ui.ctx(), rect, &shown.mark),
-        DisplayMode::VideoOnly => {}
-    }
+        DisplayMode::VideoOnly => None,
+    };
+    bar = bar.and(indicators);
+    // A linha do Shift vai até os indicadores, desenhados antes
     if peek && state.display_mode() != DisplayMode::Full {
-        draw_info_overlay(ui.ctx(), rect, state, shown);
+        bar.note(draw_info_overlay(ui.ctx(), rect, state, shown, indicators));
     }
     if let Some(progress) = scene.progress {
         draw_progress(ui.ctx(), rect, progress);
     }
     if !state.has_folder() {
-        actions.extend(draw_welcome(ui.ctx()));
+        actions.extend(draw_welcome(ui.ctx(), bar));
     }
-    actions
+    (actions, bar)
 }
 
 #[cfg(test)]

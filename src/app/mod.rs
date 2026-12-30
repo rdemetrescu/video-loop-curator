@@ -297,7 +297,7 @@ impl Core {
         if let Some((_, sim)) = frame {
             info.screen = Some(sim);
         }
-        let mut clicked = in_frame(ui, frame.map(|(rect, _)| rect), |ui| {
+        let (mut clicked, bar) = in_frame(ui, frame.map(|(rect, _)| rect), |ui| {
             view::draw_main(
                 ui,
                 &self.session.state,
@@ -309,7 +309,7 @@ impl Core {
             )
         });
         if let Some(primary) = self.panels_role(ctx.viewport_id()) {
-            clicked.extend(self.draw_panels(&ctx, primary));
+            clicked.extend(self.draw_panels(&ctx, primary, bar));
         }
         if self.session.panels.menu != view::Menu::None {
             view::draw_menu(
@@ -317,6 +317,7 @@ impl Core {
                 &self.session.panels.menu,
                 self.session.slides.timer,
                 self.session.state.style().slide_interval_secs,
+                bar,
             );
         }
         if let Some((text, since)) = &self.toast {
@@ -370,7 +371,13 @@ impl Core {
     /// Desenha as janelas abertas e devolve as ações clicadas nelas.
     /// `primary`: a janela hospedeira, que consome os passos das setas, o foco
     /// do texto e a rolagem da lista de fontes. As cópias só acompanham.
-    fn draw_panels(&mut self, ctx: &egui::Context, primary: bool) -> Vec<Action> {
+    /// `bar`: o que está desenhado embaixo (as janelas ficam acima).
+    fn draw_panels(
+        &mut self,
+        ctx: &egui::Context,
+        primary: bool,
+        bar: view::BottomBar,
+    ) -> Vec<Action> {
         let mut clicked = Vec::new();
         let mut events = Vec::new();
         if primary {
@@ -457,7 +464,7 @@ impl Core {
         }
         if self.session.panels.is_open(Win::Purge) {
             if let Some(plan) = &self.session.panels.purge_plan {
-                clicked.extend(view::draw_purge_panel(ctx, &mut open, plan));
+                clicked.extend(view::draw_purge_panel(ctx, bar, &mut open, plan));
             }
         }
         if self.session.panels.is_open(Win::Settings) {
@@ -469,6 +476,7 @@ impl Core {
             };
             let event = view::draw_settings_panel(
                 ctx,
+                bar,
                 &mut open,
                 &mut self.session.panels.settings_tab,
                 &self.session.settings,
@@ -486,7 +494,7 @@ impl Core {
             events.push(WindowEvent::Closed);
         }
         if self.session.panels.prompt {
-            match view::draw_analysis_prompt(ctx, self.session.state.unanalyzed_count()) {
+            match view::draw_analysis_prompt(ctx, bar, self.session.state.unanalyzed_count()) {
                 Some(true) => events.push(WindowEvent::Analyze {
                     from_scratch: false,
                 }),
@@ -499,7 +507,7 @@ impl Core {
         }
         // Por último, para ficar por cima da janela que estiver aberta
         if self.session.panels.help {
-            view::draw_help_panel(ctx, &mut self.session.panels.help);
+            view::draw_help_panel(ctx, bar, &mut self.session.panels.help);
         }
         if primary {
             view::focus_clicked_control(ctx);

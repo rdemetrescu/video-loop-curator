@@ -56,6 +56,7 @@ pub const YOUTUBE_BITRATES_URL: &str =
 /// Janela de configurações (Ctrl+,), com as abas na lateral.
 pub fn draw_settings_panel(
     ctx: &egui::Context,
+    bar: BottomBar,
     open: &mut bool,
     tab: &mut SettingsTab,
     settings: &Settings,
@@ -71,7 +72,7 @@ pub fn draw_settings_panel(
         // Abre no centro, mas dá para arrastar (para ver a galeria ao mudar
         // o nível do alerta)
         .pivot(Align2::CENTER_CENTER)
-        .default_pos(free_rect(ctx).center())
+        .default_pos(bar.free_rect(ctx).center())
         .show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {

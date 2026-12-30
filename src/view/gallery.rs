@@ -83,7 +83,7 @@ pub(super) fn draw_gallery(
     gallery: &GalleryView,
     peek: bool,
     extra_error: Option<&str>,
-) -> Vec<Action> {
+) -> (Vec<Action>, BottomBar) {
     let mut actions = Vec::new();
     let screen = ui.max_rect();
     let painter = ui.painter().clone();
@@ -191,10 +191,17 @@ pub(super) fn draw_gallery(
             Color32::from_gray(160),
         );
     }
+    let mut bar = BottomBar::default();
     if full || peek {
-        draw_gallery_bar(ui.ctx(), state, gallery, shown, extra_error);
+        bar.note(draw_gallery_bar(
+            ui.ctx(),
+            state,
+            gallery,
+            shown,
+            extra_error,
+        ));
     }
-    actions
+    (actions, bar)
 }
 
 /// Miniatura em que os selos e as marcações aparecem no tamanho normal; nas
@@ -327,7 +334,7 @@ pub(super) fn draw_gallery_bar(
     gallery: &GalleryView,
     shown: &Shown,
     extra_error: Option<&str>,
-) {
+) -> Rect {
     let area = egui::Area::new(egui::Id::unique("barra-galeria"))
         .anchor(Align2::LEFT_BOTTOM, Vec2::new(16.0, -10.0))
         .order(egui::Order::Foreground)
@@ -372,7 +379,7 @@ pub(super) fn draw_gallery_bar(
                     });
                 });
         });
-    note_bottom_bar(ctx, area.response.rect);
+    area.response.rect
 }
 /// O rodapé da galeria: as teclas dela.
 pub(super) const GALLERY_FOOTER: &[(&[Action], &str)] = &[

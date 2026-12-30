@@ -404,12 +404,12 @@ pub(super) fn draw_info_overlay(
     screen: Rect,
     state: &AppState,
     shown: &Shown,
-) {
+    indicators: Option<Rect>,
+) -> Rect {
     // Até os indicadores do canto direito (desenhados antes, neste quadro):
     // numa tela estreita, os dados quebram em mais linhas em vez de passar
     // por cima deles
-    let width_id = indicators_width_id(ctx);
-    let indicators = ctx.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(0.0);
+    let indicators = indicators.map_or(0.0, |r| r.width());
     let gap = if indicators > 0.0 {
         indicators + 16.0
     } else {
@@ -438,18 +438,18 @@ pub(super) fn draw_info_overlay(
                     });
                 });
         });
-    note_bottom_bar(ctx, shown.response.rect);
+    shown.response.rect
 }
 
 /// Barra inferior completa (modo "tudo" do H). Devolve as ações dos botões
-/// clicados.
+/// clicados e onde ela ficou.
 pub fn draw_hud(
     ctx: &egui::Context,
     screen: Rect,
     state: &AppState,
     shown: &Shown,
     extra_error: Option<&str>,
-) -> Vec<Action> {
+) -> (Vec<Action>, Rect) {
     let mut actions = Vec::new();
     let width = (screen.width() - 40.0).max(200.0);
 
@@ -567,8 +567,7 @@ pub fn draw_hud(
                     );
                 });
         });
-    note_bottom_bar(ctx, shown.response.rect);
-    actions
+    (actions, shown.response.rect)
 }
 
 #[derive(Clone, Copy)]
@@ -579,24 +578,14 @@ pub(super) enum Indicator {
     Counter,
 }
 
-/// Onde a largura dos indicadores (canto de baixo à direita) fica guardada
-/// no quadro, para a linha de informações do Shift não passar por cima deles.
-/// (Uma por janela: a principal e cada projeção têm os seus.)
-fn indicators_width_id(ctx: &egui::Context) -> egui::Id {
-    egui::Id::unique(("indicadores-largura", ctx.viewport_id()))
-}
-
 /// Modo "só indicadores" do H (e o Shift no "só vídeo"): indicadores
 /// compactos no canto inferior direito. Os ícones são desenhados com formas
-/// (não dependem de fontes de emoji do sistema).
-pub fn draw_indicators(ctx: &egui::Context, screen: Rect, mark: &Mark) {
+/// (não dependem de fontes de emoji do sistema). Devolve onde ficaram (None:
+/// nenhum).
+pub fn draw_indicators(ctx: &egui::Context, screen: Rect, mark: &Mark) -> Option<Rect> {
     let icons = indicator_icons(mark);
-    // O id fora do data_mut: calcular dentro (ctx.viewport_id()) trava o
-    // contexto, que o data_mut já está segurando
-    let width_id = indicators_width_id(ctx);
-    ctx.data_mut(|d| d.insert_temp(width_id, 0.0f32));
     if icons.is_empty() {
-        return;
+        return None;
     }
     let shown = egui::Area::new(egui::Id::unique("indicadores"))
         .pivot(Align2::RIGHT_BOTTOM)
@@ -621,9 +610,7 @@ pub fn draw_indicators(ctx: &egui::Context, screen: Rect, mark: &Mark) {
                     });
                 });
         });
-    let width = shown.response.rect.width();
-    ctx.data_mut(|d| d.insert_temp(width_id, width));
-    note_bottom_bar(ctx, shown.response.rect);
+    Some(shown.response.rect)
 }
 
 pub(super) fn indicator_width(icon: Indicator) -> f32 {
@@ -1028,29 +1015,53 @@ fn draw_line(painter: &egui::Painter, cx: f32, y: f32, line: &[Piece], size: f32
     height
 }
 
-/// Onde fica, nesta janela, o topo do que está desenhado embaixo neste
-/// quadro (a barra, a linha do Shift, os indicadores, a barra da galeria).
-fn bottom_bar_id(ctx: &egui::Context) -> egui::Id {
-    egui::Id::unique(("topo-da-barra", ctx.viewport_id()))
+/// Até onde vai o que está desenhado embaixo (a barra, a linha do Shift,
+/// os indicadores): as janelas e o menu de teclas ficam acima. `draw_main`
+/// devolve esta medida, e o Core a passa para quem desenha depois.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct BottomBar {
+    /// O topo do mais alto (None: nada embaixo).
+    top: Option<f32>,
 }
 
-/// Começo de um quadro: nada desenhado embaixo ainda.
-pub(super) fn reset_bottom_bar(ctx: &egui::Context) {
-    // O id antes do data_mut: ler o contexto lá dentro trava (o egui já está
-    // com ele travado)
-    let id = bottom_bar_id(ctx);
-    ctx.data_mut(|d| d.remove::<f32>(id));
-}
+impl BottomBar {
+    /// Anota uma área desenhada embaixo.
+    pub(super) fn note(&mut self, rect: Rect) {
+        self.top = Some(self.top.map_or(rect.top(), |t| t.min(rect.top())));
+    }
 
-/// Anota uma área desenhada embaixo (para o menu de teclas ficar acima dela).
-pub(super) fn note_bottom_bar(ctx: &egui::Context, rect: Rect) {
-    let id = bottom_bar_id(ctx);
-    ctx.data_mut(|d| {
-        let top = d
-            .get_temp::<f32>(id)
-            .map_or(rect.top(), |t| t.min(rect.top()));
-        d.insert_temp(id, top);
-    });
+    pub(super) fn and(mut self, other: Option<Rect>) -> Self {
+        if let Some(rect) = other {
+            self.note(rect);
+        }
+        self
+    }
+
+    /// A área livre de `screen`, acima do que está embaixo (pelo menos 200
+    /// de altura).
+    pub fn free(self, screen: Rect) -> Rect {
+        let mut free = screen;
+        if let Some(top) = self.top {
+            free.max.y = top.clamp(screen.top() + 200.0, screen.bottom());
+        }
+        free
+    }
+
+    /// A área livre da janela.
+    pub(super) fn free_rect(self, ctx: &egui::Context) -> Rect {
+        self.free(ctx.content_rect())
+    }
+
+    /// Deslocamento, a partir do centro da janela, que leva ao centro da
+    /// área livre (para `Window::anchor(CENTER_CENTER, ..)`).
+    pub(super) fn center_offset(self, ctx: &egui::Context) -> Vec2 {
+        self.free_rect(ctx).center() - ctx.content_rect().center()
+    }
+
+    /// Quanto o menu de teclas fica acima da borda de baixo de `screen`.
+    fn menu_above(self, screen: Rect) -> f32 {
+        self.top.map_or(20.0, |top| screen.bottom() - top + 12.0)
+    }
 }
 
 /// Borda preta em volta das barras, para separá-las de um vídeo com as mesmas
@@ -1126,34 +1137,12 @@ fn draw_seam_track(painter: &egui::Painter, track: Rect, fraction: f32) {
     );
 }
 
-/// A área da janela acima do que está desenhado embaixo (a barra, os
-/// indicadores...): é nela que as janelas ficam centralizadas, para não
-/// ficarem por cima da barra.
-pub(super) fn free_rect(ctx: &egui::Context) -> Rect {
-    let mut screen = ctx.content_rect();
-    let id = bottom_bar_id(ctx);
-    if let Some(top) = ctx.data(|d| d.get_temp::<f32>(id)) {
-        screen.max.y = top.clamp(screen.top() + 200.0, screen.bottom());
-    }
-    screen
-}
-
-/// Deslocamento, a partir do centro da janela, que leva ao centro da área
-/// livre (para `Window::anchor(CENTER_CENTER, ..)`).
-pub(super) fn free_center_offset(ctx: &egui::Context) -> Vec2 {
-    free_rect(ctx).center() - ctx.content_rect().center()
-}
-
 /// Quadro do menu de teclas (estilo which-key.nvim): centralizado, logo
 /// acima do que estiver desenhado embaixo (a barra, por exemplo). Mostra as
 /// opções do menu aberto, ou o intervalo sendo digitado.
-pub fn draw_menu(ctx: &egui::Context, menu: &Menu, timer: bool, interval: f64) {
+pub fn draw_menu(ctx: &egui::Context, menu: &Menu, timer: bool, interval: f64, bar: BottomBar) {
     let interval = format!("{} s", fmt_number(interval));
-    let screen = ctx.content_rect();
-    let id = bottom_bar_id(ctx);
-    let above = ctx
-        .data(|d| d.get_temp::<f32>(id))
-        .map_or(20.0, |top| screen.bottom() - top + 12.0);
+    let above = bar.menu_above(ctx.content_rect());
     egui::Area::new(egui::Id::unique("menu-teclas"))
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -above))
         .order(egui::Order::Foreground)
@@ -1343,6 +1332,32 @@ mod tests {
     use crate::state::RatingFilter;
     use crate::store::Memory;
     use std::sync::Arc;
+
+    #[test]
+    /// As janelas ficam acima do mais alto do que está embaixo, e com pelo
+    /// menos 200 de altura.
+    fn area_livre_acima_da_barra() {
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 800.0));
+        assert_eq!(BottomBar::default().free(screen), screen);
+        assert_eq!(BottomBar::default().menu_above(screen), 20.0);
+        let bar = BottomBar::default()
+            .and(Some(Rect::from_min_max(
+                Pos2::new(0.0, 700.0),
+                Pos2::new(900.0, 780.0),
+            )))
+            .and(Some(Rect::from_min_max(
+                Pos2::new(1000.0, 740.0),
+                Pos2::new(1260.0, 780.0),
+            )))
+            .and(None);
+        assert_eq!(bar.free(screen).max.y, 700.0);
+        assert_eq!(bar.menu_above(screen), 112.0);
+        let tall = BottomBar::default().and(Some(Rect::from_min_max(
+            Pos2::new(0.0, 50.0),
+            Pos2::new(900.0, 780.0),
+        )));
+        assert_eq!(tall.free(screen).max.y, 200.0);
+    }
 
     #[test]
     /// O contador e por que não há vídeo, em cada caso.

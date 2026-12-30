@@ -530,6 +530,7 @@ fn color_swatch(ui: &mut egui::Ui, group: Option<&str>) {
 /// para excluir. Devolve [`Action::ConfirmPurge`] quando o usuário confirma.
 pub fn draw_purge_panel(
     ctx: &egui::Context,
+    bar: BottomBar,
     open: &mut bool,
     plan: &crate::curation::PurgePlan,
 ) -> Option<Action> {
@@ -540,7 +541,7 @@ pub fn draw_purge_panel(
         .collapsible(false)
         .resizable(false)
         .default_width(380.0)
-        .anchor(Align2::CENTER_CENTER, free_center_offset(ctx))
+        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
         .show(ctx, |ui| {
             if plan.is_empty() {
                 ui.label("Nenhum vídeo marcado para excluir (x).");
@@ -613,9 +614,9 @@ pub fn app_version() -> &'static str {
 /// Janela de atalhos (? ou F1): todas as teclas e cliques, por assunto. Em
 /// telas largas, em duas ou três colunas, para caber sem rolar; se ainda
 /// assim faltar altura (telas pequenas), rola.
-pub fn draw_help_panel(ctx: &egui::Context, open: &mut bool) {
+pub fn draw_help_panel(ctx: &egui::Context, bar: BottomBar, open: &mut bool) {
     // Só a área acima da barra: a janela não cobre a barra
-    let screen = free_rect(ctx);
+    let screen = bar.free_rect(ctx);
     let sections = super::SECTIONS;
     // Seções de cada coluna, com alturas parecidas
     let columns: Vec<&[super::Section]> = if screen.width() >= 1500.0 {
@@ -633,7 +634,7 @@ pub fn draw_help_panel(ctx: &egui::Context, open: &mut bool) {
         .collapsible(false)
         .resizable(false)
         // Sempre no centro da tela (não fica onde foi arrastada da outra vez)
-        .anchor(Align2::CENTER_CENTER, free_center_offset(ctx))
+        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()
                 .max_height(max_height)
@@ -662,13 +663,13 @@ pub fn draw_help_panel(ctx: &egui::Context, open: &mut bool) {
 
 /// Boas-vindas, sem pasta aberta (a primeira vez): o app aparece antes da
 /// janela de escolher a pasta, que só abre pelo botão ou pelo Ctrl+O.
-pub fn draw_welcome(ctx: &egui::Context) -> Option<Action> {
+pub fn draw_welcome(ctx: &egui::Context, bar: BottomBar) -> Option<Action> {
     let mut action = None;
     egui::Window::new("Curador de Vídeos em Loop")
         .id(egui::Id::unique("boas-vindas"))
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, free_center_offset(ctx))
+        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
         .show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.label(
@@ -918,12 +919,12 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: SimulatedScreen, actions: &mu
 
 /// Pergunta se analisa os vídeos sem análise (modo "perguntar antes").
 /// Devolve Some(true) para analisar, Some(false) para "agora não".
-pub fn draw_analysis_prompt(ctx: &egui::Context, pending: usize) -> Option<bool> {
+pub fn draw_analysis_prompt(ctx: &egui::Context, bar: BottomBar, pending: usize) -> Option<bool> {
     let mut answer = None;
     egui::Window::new("Analisar os vídeos?")
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, free_center_offset(ctx))
+        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
         .show(ctx, |ui| {
             ui.label(format!(
                 "{} vídeo(s) desta pasta ainda não foram analisados.",
@@ -993,7 +994,7 @@ mod help_tests {
             };
             let mut out = ctx.run_ui(input, |ui| {
                 let mut open = true;
-                super::draw_help_panel(ui.ctx(), &mut open);
+                super::draw_help_panel(ui.ctx(), super::BottomBar::default(), &mut open);
             });
             out.textures_delta.clear();
             rect = ctx.memory(|m| m.area_rect(super::help_window_id()));
@@ -1151,9 +1152,14 @@ mod keyboard_tests {
                     error: None,
                 };
                 let shown = st.settings.clone();
-                if let Some(SettingsEvent::Changed(s)) =
-                    draw_settings_panel(&ctx, &mut st.open, &mut st.tab, &shown, &status)
-                {
+                if let Some(SettingsEvent::Changed(s)) = draw_settings_panel(
+                    &ctx,
+                    BottomBar::default(),
+                    &mut st.open,
+                    &mut st.tab,
+                    &shown,
+                    &status,
+                ) {
                     st.settings = s;
                 }
                 focus_clicked_control(&ctx);
