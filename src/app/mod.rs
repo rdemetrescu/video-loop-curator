@@ -523,8 +523,13 @@ impl Core {
         } else {
             p.open.or(self.analysis_prompt.then_some(Win::Prompt))
         };
+        let behind = if self.state.in_gallery() {
+            view::Place::Gallery
+        } else {
+            view::Place::Video
+        };
         match win {
-            Some(w) => view::Keys::Window(w),
+            Some(w) => view::Keys::Window(w, behind),
             None if self.state.in_gallery() => view::Keys::Gallery,
             None => view::Keys::Main,
         }
@@ -1705,7 +1710,7 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     // nas janelas (também a pergunta da análise e as boas-vindas), os botões.
     if core.state.display_mode() == DisplayMode::VideoOnly
         && core.state.has_folder()
-        && !matches!(core.keys(), view::Keys::Window(_))
+        && !matches!(core.keys(), view::Keys::Window(..))
         && !core.state.in_gallery()
     {
         ctx.set_cursor_icon(egui::CursorIcon::None);

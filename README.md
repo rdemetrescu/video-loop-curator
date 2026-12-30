@@ -151,7 +151,7 @@ Segurar o Shift junto não muda nada, menos em cinco: **Shift+X**, **Shift+F**,
 | Espaço / x | Selecionar (favorito) / marcar para excluir |
 | e / d / c / b | Tags `escurecer` / `devagar` / `contador` / `letra-preta` (veja Marcações) |
 | g | Galeria: vários vídeos ao mesmo tempo numa grade (veja abaixo) |
-| f | Filtros: avaliação, tipo, emenda do loop e cor (veja abaixo). Com a janela aberta, **a** troca a avaliação, **t** o tipo, **l** a emenda, ↑ ↓ a cor e ← → trocam o vídeo |
+| f | Filtros: avaliação, tipo, emenda do loop e cor (veja abaixo). Com a janela aberta, **a** troca a avaliação, **t** o tipo, **l** a emenda, ↑ ↓ a cor, ← → trocam o vídeo e **g** abre e fecha a galeria |
 | / | Busca pelo nome (veja Filtros) |
 | Shift+F | Desliga todos os filtros e a busca |
 | Ctrl+O | Trocar a pasta dos vídeos |
@@ -219,8 +219,9 @@ comum:
   não mexem no vídeo atrás. Valem só as teclas que a janela mostra (como
   **a**, **t** e **l** nos filtros, ou **1**, **2**, **3**… nos monitores), a
   tecla que a abriu (que a fecha), **?** e os atalhos com Ctrl. A exceção é a
-  janela de filtros: nela, **←** **→** trocam o vídeo, para ver o que passa
-  pelo filtro (as opções da janela andam com ↑ ↓).
+  janela de filtros: nela, **←** **→** trocam o vídeo (na galeria, andam pela
+  grade) e **g** abre e fecha a galeria, para ver o que passa pelo filtro (as
+  opções da janela andam com ↑ ↓).
 
 As janelas também aparecem na projeção em tela cheia, em todos os
 projetores: assim dá para usá-las mesmo quando a janela principal fica

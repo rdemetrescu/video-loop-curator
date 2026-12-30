@@ -12,8 +12,10 @@ pub enum Keys {
     /// Galeria: as setas andam pela grade (e Enter, PageUp/Down, Home/End e
     /// + − valem).
     Gallery,
-    /// Uma janela aberta: as teclas são dela (ver [`window_actions`]).
-    Window(Win),
+    /// Uma janela aberta: as teclas são dela (ver [`window_actions`]). O
+    /// lugar é o que está atrás dela (o vídeo ou a galeria), para as teclas
+    /// que passam para lá.
+    Window(Win, Place),
 }
 
 /// As janelas, para o mapa de teclas.
@@ -39,11 +41,12 @@ impl Win {
         matches!(self, Win::Fonts | Win::Filters)
     }
 
-    /// Teclas que valem para o vídeo atrás, como sem janela: nos filtros,
-    /// ← → trocam de vídeo (para ver o que passa pelo filtro). As opções da
-    /// janela andam com ↑ ↓.
+    /// Teclas que valem para o que está atrás, como sem janela: nos
+    /// filtros, ← → trocam de vídeo (ou andam pela galeria) e o g abre e
+    /// fecha a galeria, para ver o que passa pelo filtro. As opções da janela
+    /// andam com ↑ ↓.
     fn passes_through(self, key: Key) -> bool {
-        self == Win::Filters && matches!(key, Key::ArrowLeft | Key::ArrowRight)
+        self == Win::Filters && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::G)
     }
 }
 
@@ -230,7 +233,7 @@ pub fn input_actions(ctx: &egui::Context, keys: Keys, menu: &Menu) -> Vec<Action
         return ctx.input(|i| menu_actions(i, menu));
     }
     match keys {
-        Keys::Window(win) => window_actions(ctx, win),
+        Keys::Window(win, behind) => window_actions(ctx, win, behind),
         Keys::Main | Keys::Gallery => {
             let place = if keys == Keys::Gallery {
                 Place::Gallery
@@ -300,11 +303,11 @@ fn is_navigation(key: Key) -> bool {
 /// Tab, Espaço e Enter ficam com os controles dela (os componentes de
 /// `widgets` as tratam ao desenhar). Aqui só viram ações o Esc, as teclas
 /// que a janela anuncia (a, t, l nos filtros; 1 a 9, v, r nos monitores...),
-/// as que passam para o vídeo (← → nos filtros),
+/// as que passam para o que está atrás (← → e g nos filtros),
 /// a tecla que abriu a janela (que a fecha), ?/F1 e os atalhos com Ctrl
 /// (os de [`Scope::Everywhere`]).
 /// As outras não fazem nada: não passam para o vídeo atrás.
-pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
+pub fn window_actions(ctx: &egui::Context, win: Win, behind: Place) -> Vec<Action> {
     // O Esc com um combo aberto fecha só o combo (o egui cuida dele)
     let popup = egui::Popup::is_any_open(ctx);
     let nothing_focused = ctx.memory(|m| m.focused()).is_none();
@@ -316,7 +319,7 @@ pub fn window_actions(ctx: &egui::Context, win: Win) -> Vec<Action> {
             let plain = !ctrl && !m.alt && !m.shift;
             let action = match key {
                 _ if ctrl || m.alt => action_for(Place::Window, key, m, repeat),
-                _ if win.passes_through(key) => action_for(Place::Video, key, m, repeat),
+                _ if win.passes_through(key) => action_for(behind, key, m, repeat),
                 Key::Escape if popup => None,
                 Key::Escape => Some(Action::Escape),
                 // Sem nada com foco, a primeira seta entra nos controles
@@ -439,7 +442,13 @@ mod tests {
     /// os controles, e só viram ações as que a janela anuncia, a que a
     /// fecha, ?/F1, Esc e os atalhos com Ctrl.
     fn janela_fica_com_as_teclas() {
-        let monitors = |k, m| actions(vec![key(k, m)], Keys::Window(Win::Monitors), &Menu::None);
+        let monitors = |k, m| {
+            actions(
+                vec![key(k, m)],
+                Keys::Window(Win::Monitors, Place::Video),
+                &Menu::None,
+            )
+        };
         for k in [
             Key::Space,
             Key::Enter,
@@ -465,15 +474,30 @@ mod tests {
         let favorite = [Action::ToggleStatus(Status::Selecionado)];
         assert_eq!(space(Keys::Main), favorite);
         assert_eq!(space(Keys::Gallery), favorite);
-        assert_eq!(space(Keys::Window(Win::Fonts)), []);
+        assert_eq!(space(Keys::Window(Win::Fonts, Place::Video)), []);
         // Cada janela só com as dela: o 1 não liga monitor nos filtros
-        let filters = |k| actions(vec![key(k, NONE)], Keys::Window(Win::Filters), &Menu::None);
+        let filters = |k| {
+            actions(
+                vec![key(k, NONE)],
+                Keys::Window(Win::Filters, Place::Video),
+                &Menu::None,
+            )
+        };
         assert_eq!(filters(Key::Num1), []);
         assert_eq!(filters(Key::F), [Action::ToggleFilterPanel]);
         // Nos filtros, ← → trocam o vídeo atrás; nas outras janelas, não
         assert_eq!(filters(Key::ArrowRight), [Action::Next]);
         assert_eq!(filters(Key::ArrowLeft), [Action::Prev]);
         assert_eq!(filters(Key::ArrowDown), []);
+        assert_eq!(filters(Key::G), [Action::ToggleGallery]);
+        // Com a galeria atrás, ← → andam pela grade
+        let over_gallery = |k| {
+            let keys = Keys::Window(Win::Filters, Place::Gallery);
+            actions(vec![key(k, NONE)], keys, &Menu::None)
+        };
+        assert_eq!(over_gallery(Key::ArrowRight), [Action::GridMove(1, 0)]);
+        assert_eq!(over_gallery(Key::G), [Action::ToggleGallery]);
+        assert_eq!(monitors(Key::G, NONE), []);
         assert_eq!(monitors(Key::ArrowRight, NONE), []);
         let held = egui::Event::Key {
             key: Key::ArrowRight,
@@ -482,7 +506,11 @@ mod tests {
             repeat: true,
             modifiers: NONE,
         };
-        let filters_held = actions(vec![held], Keys::Window(Win::Filters), &Menu::None);
+        let filters_held = actions(
+            vec![held],
+            Keys::Window(Win::Filters, Place::Video),
+            &Menu::None,
+        );
         assert_eq!(filters_held, [Action::Next]);
     }
 
@@ -497,7 +525,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                input_actions(ui.ctx(), Keys::Window(win), &Menu::None);
+                input_actions(ui.ctx(), Keys::Window(win, Place::Video), &Menu::None);
                 ids = vec![ui.button("primeiro").id, ui.button("segundo").id];
             });
             output.textures_delta.clear();
@@ -529,7 +557,11 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            out = input_actions(ui.ctx(), Keys::Window(Win::Fonts), &Menu::None);
+            out = input_actions(
+                ui.ctx(),
+                Keys::Window(Win::Fonts, Place::Video),
+                &Menu::None,
+            );
         });
         output.textures_delta.clear();
         assert_eq!(out, []);
@@ -695,7 +727,13 @@ mod tests {
         assert_eq!(main(Key::F, SHIFT), [Action::ClearFilters]);
         // a e t de filtro só com a janela de filtros aberta
         assert_eq!(main(Key::A, NONE), []);
-        let filters = |k| actions(vec![key(k, NONE)], Keys::Window(Win::Filters), &Menu::None);
+        let filters = |k| {
+            actions(
+                vec![key(k, NONE)],
+                Keys::Window(Win::Filters, Place::Video),
+                &Menu::None,
+            )
+        };
         assert_eq!(filters(Key::A), [Action::CycleRatingFilter]);
         assert_eq!(filters(Key::T), [Action::CycleKindFilter]);
         assert_eq!(filters(Key::L), [Action::CycleLoopFilter]);

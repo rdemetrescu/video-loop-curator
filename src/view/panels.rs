@@ -463,7 +463,7 @@ pub fn draw_filter_panel(
                     event = Some(Action::SetColorFilter(i));
                 }
                 ui.add_space(4.0);
-                ui.weak("← → trocam o vídeo · Shift+F limpa todos os filtros · f ou Esc fecha");
+                ui.weak("← → trocam o vídeo · g galeria · Shift+F limpa tudo · f ou Esc fecha");
                 ui.separator();
             } else {
                 ui.label("As cores dos vídeos desta pasta ainda não foram analisadas.");
@@ -1017,7 +1017,8 @@ mod keyboard_tests {
         Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, st: &mut Fonts| {
                 let ctx = ui.ctx().clone();
-                let actions = input_actions(&ctx, Keys::Window(Win::Fonts), &Menu::None);
+                let actions =
+                    input_actions(&ctx, Keys::Window(Win::Fonts, Place::Video), &Menu::None);
                 st.actions.extend(actions);
                 let shown = st.style.clone();
                 if let Some(s) = draw_font_panel(
@@ -1098,7 +1099,7 @@ mod keyboard_tests {
                 let ctx = ui.ctx().clone();
                 st.actions.extend(input_actions(
                     &ctx,
-                    Keys::Window(Win::Settings),
+                    Keys::Window(Win::Settings, Place::Video),
                     &Menu::None,
                 ));
                 pass_close_button(&ctx);
