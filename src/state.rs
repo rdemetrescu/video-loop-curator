@@ -263,7 +263,7 @@ impl AppState {
 
     /// Cópia para desenhar com outro vídeo como o atual: na troca de vídeo,
     /// a tela continua mostrando o anterior até o novo abrir (veja
-    /// `Core::held_index`).
+    /// `app::current::Current::held`).
     pub fn showing(&self, idx: usize) -> AppState {
         let mut copy = self.clone();
         copy.idx = idx;

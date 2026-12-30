@@ -8,11 +8,13 @@
 //! (e que, redesenhada junto, dividiria o vsync com a projeção). Durante a
 //! projeção a janela principal vira uma prévia redesenhada ~10x por segundo.
 
+mod current;
 mod panels;
 mod projection;
 mod slides;
 mod work;
 
+use current::{Current, SeamStart};
 use panels::Panels;
 use projection::{projection_id, Projection};
 use slides::{Slides, SLIDE_INTERVAL};
@@ -50,13 +52,8 @@ struct Core {
     state: AppState,
     player: Option<Player>,
     player_error: Option<String>,
-    /// Índice do vídeo carregado no mpv.
-    loaded: Option<usize>,
-    /// Quando o vídeo atual começou a abrir (veja `held_index`).
-    load_started: Instant,
-    /// O vídeo que a tela mostra (contador, nome, dados, marcações): na
-    /// troca, o anterior, até o novo abrir (veja `held_index`).
-    shown_idx: Option<usize>,
+    /// O vídeo aberto no mpv, o que a tela mostra na troca e o modo emenda.
+    current: Current,
     /// Janela condutora (também lida pela thread do mpv).
     driver: Arc<Mutex<egui::ViewportId>>,
     projection: Projection,
@@ -108,8 +105,6 @@ struct Core {
     shown_info: Option<VideoInfo>,
     /// Configurações do app (Ctrl+,), gravadas na pasta de configuração.
     settings: crate::settings::Settings,
-    /// Modo emenda (j) e quando o j foi apertado.
-    seam: Option<(crate::seam::Seam, Instant)>,
 }
 
 /// A galeria em funcionamento: os quadrinhos tocando e a geração de prévias.
@@ -225,7 +220,7 @@ impl Core {
             Action::Escape if self.panels.open.is_some() => self.panels.open = None,
             Action::Escape if self.analysis_prompt => self.analysis_prompt = false,
             // Sai do modo emenda e volta ao loop normal
-            Action::Escape if self.seam.is_some() => self.seam = None,
+            Action::Escape if self.current.in_seam() => self.current.stop_seam(),
             // Da galeria volta ao vídeo; do vídeo aberto pela galeria, volta a ela
             Action::Escape if self.state.gallery_back_pending() => self.state.gallery_back(),
             Action::Escape if self.projection.active => self.projection.active = false,
@@ -916,7 +911,7 @@ impl Core {
             ),
         };
         // O vídeo foi parado: abre de novo, mesmo se a pasta não recarregar
-        self.loaded = None;
+        self.current.reload();
         // Pasta trocada no meio: ela é recarregada quando for aberta de novo
         if here {
             let current: Vec<&str> = current.iter().map(String::as_str).collect();
@@ -1136,7 +1131,7 @@ impl Core {
         let analysis = crate::analysis::Analysis::load(&dir);
         self.forget_folder_reads();
         self.state.change_folder(dir.clone(), curation, analysis);
-        self.loaded = None;
+        self.current.reload();
         self.work.restart_watch();
         self.analysis_check = true;
         self.analysis_prompt = false;
@@ -1343,26 +1338,13 @@ impl Core {
         }
     }
 
-    /// Na troca de vídeo, o vídeo anterior, que a tela continua mostrando até
-    /// o mpv abrir o novo: aí contador, nome, dados e imagem mudam juntos (e
-    /// não cada um quando o seu dado chega). Até 1 s, para um vídeo lento ou
-    /// com erro não deixar a barra parada. None: mostrar o atual.
+    /// Na troca de vídeo, o anterior, que a tela continua mostrando até o
+    /// mpv abrir o novo (veja [`Current::held`]). None: mostrar o atual.
     fn held_index(&mut self, ctx: &egui::Context) -> Option<usize> {
-        const MAX_HOLD: Duration = Duration::from_secs(1);
-        let opening = !self.state.in_gallery()
-            && self.state.current_name().is_some()
-            && self.player.as_ref().is_some_and(|p| !p.measures_fresh())
-            && self.load_started.elapsed() < MAX_HOLD;
-        match self.shown_idx {
-            Some(i) if opening && i != self.state.index() && i < self.state.video_names().len() => {
-                ctx.request_repaint_after(MAX_HOLD.saturating_sub(self.load_started.elapsed()));
-                Some(i)
-            }
-            _ => {
-                self.shown_idx = Some(self.state.index());
-                None
-            }
-        }
+        let player = self.player.as_ref().map(|p| p as &dyn current::Playback);
+        let (i, left) = self.current.held(player, &self.state, Instant::now())?;
+        ctx.request_repaint_after(left);
+        Some(i)
     }
 
     /// Dados do vídeo atual para a barra. Na galeria o mpv não está tocando
@@ -1443,35 +1425,11 @@ impl Core {
 
     /// Mantém o mpv tocando o vídeo atual na velocidade certa.
     fn sync_player(&mut self) {
-        let Some(player) = self.player.as_mut() else {
-            return;
-        };
-        // Com a galeria aberta o vídeo grande fica parado (e não troca de
-        // arquivo a cada passo pela grade)
-        if self.state.in_gallery() {
-            self.seam = None;
+        if let Some(player) = self.player.as_mut() {
+            let purging = self.work.purging();
+            self.current
+                .sync(player, &self.state, purging, Instant::now());
         }
-        let held = self.seam.is_some_and(|(s, _)| s.held());
-        player.set_pause(self.state.in_gallery() || held);
-        // Apagando os excluídos: nada abre até a lixeira terminar
-        if self.state.in_gallery() || self.work.purging() {
-            return;
-        }
-        // None: nenhum vídeo atual (nenhum passa pelos filtros)
-        let current = self.state.current_name().map(|_| self.state.index());
-        if self.loaded != current {
-            self.loaded = current;
-            self.load_started = Instant::now();
-            // O modo emenda continua no vídeo novo
-            if self.seam.is_some() {
-                self.seam = Some((crate::seam::Seam::waiting(), Instant::now()));
-            }
-            match self.state.current_path() {
-                Some(path) => player.load(&path),
-                None => player.stop(),
-            }
-        }
-        player.set_speed(self.state.playback_speed());
     }
 
     /// j: toca a emenda do loop (o fim e o começo do vídeo) e para. Apertado
@@ -1483,62 +1441,18 @@ impl Core {
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        match player.duration() {
-            Some(d) if d >= crate::seam::MIN_DURATION => {
-                let seam = crate::seam::Seam::new(d);
-                player.seek_exact(seam.start_at());
-                self.seam = Some((seam, Instant::now()));
-            }
-            Some(_) => self.toast(ctx, "Vídeo curto demais para ver a emenda".to_string()),
-            None => {}
+        if self.current.play_seam(player, Instant::now()) == SeamStart::TooShort {
+            self.toast(ctx, "Vídeo curto demais para ver a emenda".to_string());
         }
     }
 
-    /// Avança o modo emenda conforme a posição do vídeo (parando depois da
-    /// volta ao começo).
-    fn poll_seam(&mut self) {
-        let (Some((seam, since)), Some(player)) = (self.seam.as_mut(), self.player.as_mut()) else {
-            return;
-        };
-        if seam.phase == crate::seam::Phase::Waiting {
-            // Vídeo novo: toca a emenda dele assim que a duração chegar (um
-            // vídeo curto demais toca normal, e o modo segue para o próximo)
-            if let Some(d) = player
-                .duration()
-                .filter(|d| *d >= crate::seam::MIN_DURATION)
-            {
-                *seam = crate::seam::Seam::new(d);
-                *since = Instant::now();
-                player.seek_exact(seam.start_at());
-            }
-            return;
-        }
-        seam.elapsed = since.elapsed().as_secs_f64();
-        seam.phase = seam.step(player.position());
-    }
-
-    /// A barra fina embaixo do vídeo: a da emenda no modo emenda, senão a do
-    /// vídeo todo se o p estiver ligado.
+    /// A barra fina embaixo do vídeo (veja [`Current::progress`]).
     fn progress(&self) -> Option<view::Progress> {
         if self.state.in_gallery() {
             return None;
         }
-        let player = self.player.as_ref()?;
-        let pos = player.position();
-        if let Some((seam, _)) = &self.seam {
-            return Some(view::Progress {
-                fraction: seam.fraction(pos),
-                seam: true,
-            });
-        }
-        if !self.settings.progresso {
-            return None;
-        }
-        let duration = player.duration()?;
-        Some(view::Progress {
-            fraction: (pos? / duration).clamp(0.0, 1.0) as f32,
-            seam: false,
-        })
+        self.current
+            .progress(self.player.as_ref()?, self.settings.progresso)
     }
 
     /// Trabalho de cada quadro de uma janela: aplica as ações, mantém o player
@@ -1569,8 +1483,10 @@ impl Core {
         }
         self.check_analysis();
         self.sync_fonts(ctx);
-        self.poll_seam();
-        self.slides.suspend(self.seam.is_some());
+        if let Some(player) = self.player.as_mut() {
+            self.current.poll_seam(player, Instant::now());
+        }
+        self.slides.suspend(self.current.in_seam());
         self.sync_player();
         self.sync_gallery(ctx);
 
@@ -1676,9 +1592,7 @@ impl CuratorApp {
             state,
             player,
             player_error,
-            loaded: None,
-            load_started: Instant::now(),
-            shown_idx: None,
+            current: Current::new(Instant::now()),
             driver,
             projection: Projection {
                 monitors,
@@ -1721,7 +1635,6 @@ impl CuratorApp {
             file_size: None,
             shown_info: None,
             settings,
-            seam: None,
         };
         CuratorApp {
             core: Arc::new(CoreCell(Mutex::new(core))),
