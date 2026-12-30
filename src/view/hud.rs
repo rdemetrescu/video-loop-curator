@@ -204,23 +204,24 @@ pub(super) struct InfoText {
 
 impl InfoText {
     /// `video`: há um vídeo para mostrar (na galeria vazia, não).
-    pub(super) fn of(state: &AppState, video: bool) -> Self {
-        let current = match state.current_name().filter(|_| video) {
-            Some(name) => Ok(name.to_string()),
+    pub(super) fn of(state: &AppState, shown: &Shown, video: bool) -> Self {
+        let current = match shown.name.as_ref().filter(|_| video) {
+            Some(name) => Ok(name.clone()),
             None if !state.has_folder() => Err("Nenhuma pasta aberta."),
             None if state.video_names().is_empty() => Err("Nenhum vídeo encontrado nesta pasta."),
             None => Err("Nenhum vídeo passa pelos filtros (Shift+F desliga todos)."),
         };
         InfoText {
-            counter: counter_label(state),
+            counter: shown.counter.clone(),
             filters: state.filters().active(),
             current,
         }
     }
 }
 
-pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, info: &VideoInfo, video: bool) {
-    let text = InfoText::of(state, video);
+pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, shown: &Shown, video: bool) {
+    let text = InfoText::of(state, shown, video);
+    let info = &shown.info;
     egui::Frame::new()
         .fill(BLUE)
         .corner_radius(CornerRadius::same(6))
@@ -265,7 +266,7 @@ pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, info: &VideoInfo, vi
             return;
         }
     };
-    if let Some(colors) = state.current_colors() {
+    if let Some(colors) = &shown.colors {
         draw_palette(ui, colors);
     }
     ui.label(
@@ -279,7 +280,7 @@ pub(super) fn info_row(ui: &mut egui::Ui, state: &AppState, info: &VideoInfo, vi
     // unidade apagada (a unidade é o rótulo). Separador "·" dentro de cada
     // assunto e um espaço maior entre os assuntos.
     let mut previous: Option<(u8, bool)> = None; // (grupo, era selo)
-    for field in info.fields(state.current_look().speed) {
+    for field in info.fields(shown.look.speed) {
         let is_chip = field.alert != Alert::None;
         let group = field.kind.group();
         match previous {
@@ -402,7 +403,7 @@ pub(super) fn draw_info_overlay(
     ctx: &egui::Context,
     screen: Rect,
     state: &AppState,
-    info: &VideoInfo,
+    shown: &Shown,
 ) {
     // Até os indicadores do canto direito (desenhados antes, neste quadro):
     // numa tela estreita, os dados quebram em mais linhas em vez de passar
@@ -433,7 +434,7 @@ pub(super) fn draw_info_overlay(
                         let body = ui.text_style_height(&egui::TextStyle::Body);
                         ui.set_row_height(body.max(14.0) + 8.0);
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        info_row(ui, state, info, true);
+                        info_row(ui, state, shown, true);
                     });
                 });
         });
@@ -446,7 +447,7 @@ pub fn draw_hud(
     ctx: &egui::Context,
     screen: Rect,
     state: &AppState,
-    info: &VideoInfo,
+    shown: &Shown,
     extra_error: Option<&str>,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -484,7 +485,7 @@ pub fn draw_hud(
                                 // centralizado na altura (quebrando por dentro,
                                 // o egui encosta o texto no topo da linha)
                                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                info_row(ui, state, info, true);
+                                info_row(ui, state, shown, true);
                                 for err in [state.error(), extra_error].into_iter().flatten() {
                                     ui.label(RichText::new(err).color(ERROR_RED));
                                 }
@@ -515,11 +516,11 @@ pub fn draw_hud(
                         },
                         |ui| {
                             // Sem vídeo na tela, não há o que marcar
-                            if state.current_name().is_none() {
+                            if shown.name.is_none() {
                                 return;
                             }
                             // Sides desenha o lado direito da direita para a esquerda
-                            let mark = state.current_mark();
+                            let mark = &shown.mark;
                             for (i, tag) in state.tags().iter().enumerate().rev() {
                                 let key = tag_key(tag).unwrap_or_default();
                                 let active = mark.has_tag(tag).then_some(TEAL);
@@ -588,8 +589,8 @@ fn indicators_width_id(ctx: &egui::Context) -> egui::Id {
 /// Modo "só indicadores" do H (e o Shift no "só vídeo"): indicadores
 /// compactos no canto inferior direito. Os ícones são desenhados com formas
 /// (não dependem de fontes de emoji do sistema).
-pub fn draw_indicators(ctx: &egui::Context, screen: Rect, state: &AppState) {
-    let icons = indicator_icons(&state.current_mark());
+pub fn draw_indicators(ctx: &egui::Context, screen: Rect, mark: &Mark) {
+    let icons = indicator_icons(mark);
     // O id fora do data_mut: calcular dentro (ctx.viewport_id()) trava o
     // contexto, que o data_mut já está segurando
     let width_id = indicators_width_id(ctx);
@@ -793,7 +794,7 @@ pub(super) fn paint_crescent(painter: &egui::Painter, c: Pos2, r1: f32, color: C
 }
 
 /// O contador da barra: "5 / 102" (com filtro, a posição dentro dele).
-fn counter_label(state: &AppState) -> String {
+pub(super) fn counter_label(state: &AppState) -> String {
     let (pos, total) = state.position();
     if total == 0 {
         "0 / 0".to_string()
@@ -806,9 +807,9 @@ fn counter_label(state: &AppState) -> String {
 }
 
 /// O vídeo atual no diagnóstico das telas: o contador ("5 / 102") e o nome.
-pub fn identify_file(state: &AppState) -> Option<(String, String)> {
-    let name = state.current_name()?;
-    Some((counter_label(state), name.to_string()))
+pub fn identify_file(shown: &Shown) -> Option<(String, String)> {
+    let name = shown.name.as_ref()?;
+    Some((shown.counter.clone(), name.clone()))
 }
 
 /// Diagnóstico das telas (Ctrl+M): no lugar do vídeo e da letra, a
@@ -1346,16 +1347,14 @@ mod tests {
     #[test]
     /// O contador e por que não há vídeo, em cada caso.
     fn texto_da_linha_de_dados() {
+        let of = |s: &AppState| InfoText::of(s, &Shown::of(s, VideoInfo::default()), true);
         let none = AppState::without_folder(Arc::new(Memory::default()));
-        assert_eq!(
-            InfoText::of(&none, true).current,
-            Err("Nenhuma pasta aberta.")
-        );
-        assert_eq!(InfoText::of(&none, true).counter, "0 / 0");
+        assert_eq!(of(&none).current, Err("Nenhuma pasta aberta."));
+        assert_eq!(of(&none).counter, "0 / 0");
 
         let store = Arc::new(Memory::default().folder("pasta", &["a.mp4", "b.mp4"]));
         let mut s = AppState::open(store, "pasta".into()).unwrap();
-        let text = InfoText::of(&s, true);
+        let text = of(&s);
         assert_eq!(
             (text.counter.as_str(), text.current),
             ("1 / 2", Ok("a.mp4".into()))
@@ -1363,12 +1362,12 @@ mod tests {
         // Favoritado com o filtro "não avaliados": continua na tela, fora da conta
         s.apply(Action::SetRatingFilter(RatingFilter::Unrated));
         s.apply(Action::ToggleStatus(Status::Selecionado));
-        let text = InfoText::of(&s, true);
+        let text = of(&s);
         assert_eq!(text.counter, "– / 1");
         assert_eq!(text.filters, [(None, "Não avaliados".to_string())]);
         s.apply(Action::SetRatingFilter(RatingFilter::Excluded));
         assert_eq!(
-            InfoText::of(&s, true).current,
+            of(&s).current,
             Err("Nenhum vídeo passa pelos filtros (Shift+F desliga todos).")
         );
     }

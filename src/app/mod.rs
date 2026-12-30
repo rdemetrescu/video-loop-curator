@@ -29,7 +29,6 @@ use crate::monitors;
 use crate::player::Player;
 use crate::state::{Action, AppState, DisplayMode};
 use crate::style::FontChoice;
-use crate::video_info::VideoInfo;
 use crate::view::{self, Scene, Win};
 use eframe::egui;
 use std::path::PathBuf;
@@ -194,14 +193,21 @@ impl Core {
     /// cópias nas projeções) e o aviso rápido. Aplica
     /// os cliques. `show_errors`: mostrar na barra os erros do player, da
     /// projeção e da fonte (só na principal).
-    fn draw_screen(&mut self, ui: &mut egui::Ui, scene: &view::Scene, show_errors: bool) {
+    ///
+    /// `shown`: o vídeo na tela, com os dados dele (na troca, o anterior: veja
+    /// [`Current::shown`]).
+    fn draw_screen(
+        &mut self,
+        ui: &mut egui::Ui,
+        scene: &view::Scene,
+        mut shown: view::Shown,
+        show_errors: bool,
+    ) {
         let ctx = ui.ctx().clone();
-        // Na troca de vídeo, a tela toda continua no anterior até o novo abrir
-        let held = self.held_index(&ctx).map(|i| self.session.state.showing(i));
         if self.session.panels.identify {
             // Cada janela identifica a própria tela (também a principal
             // durante a projeção) e compara o vídeo com ela
-            let mut info = self.video_info(false);
+            let mut info = shown.info;
             let (title, screen) = self.session.projection.identify(&ctx);
             let sim = self.session.settings.simulated();
             info.simulated = sim;
@@ -213,7 +219,7 @@ impl Core {
                 (Some(_), None) => format!("Tela simulada · {title}"),
                 (None, _) => title,
             };
-            let file = view::identify_file(held.as_ref().unwrap_or(&self.session.state));
+            let file = view::identify_file(&shown);
             let file = file.as_ref().map(|(c, n)| (c.as_str(), n.as_str()));
             // Na projeção, dentro do retângulo da tela simulada, como o resto,
             // com o tamanho dele na tela, em pixels: o da tela simulada só no
@@ -241,7 +247,7 @@ impl Core {
         let gallery = self
             .gallery
             .view(&self.session.state, self.session.settings.alerta_bitrate);
-        let mut info = self.video_info(gallery.is_some());
+        let info = &mut shown.info;
         info.screen = self.session.projection.screen_for(&ctx);
         info.simulated = self.session.settings.simulated();
         info.simulated_exact = self
@@ -270,11 +276,11 @@ impl Core {
         let mut clicked = in_frame(ui, frame.map(|(rect, _)| rect), |ui| {
             view::draw_main(
                 ui,
-                held.as_ref().unwrap_or(&self.session.state),
+                &self.session.state,
+                &shown,
                 scene,
                 gallery.as_ref(),
                 peek,
-                &info,
                 extra_error,
             )
         });
@@ -648,29 +654,6 @@ impl Core {
         }
     }
 
-    /// Na troca de vídeo, o anterior, que a tela continua mostrando até o
-    /// mpv abrir o novo (veja [`Current::held`]). None: mostrar o atual.
-    fn held_index(&mut self, ctx: &egui::Context) -> Option<usize> {
-        let (i, left) = self.current.held(&self.session.state, Instant::now())?;
-        ctx.request_repaint_after(left);
-        Some(i)
-    }
-
-    /// Dados do vídeo atual para a barra (ver [`Current::info`]).
-    fn video_info(&mut self, in_gallery: bool) -> VideoInfo {
-        let state = &self.session.state;
-        let probe = state
-            .current_name()
-            .and_then(|n| self.gallery.probe(n))
-            .map(|(_, probe)| probe);
-        self.current.info(
-            state,
-            in_gallery,
-            probe,
-            self.session.settings.alerta_bitrate,
-        )
-    }
-
     /// j: toca a emenda do loop (o fim e o começo do vídeo) e para. Apertado
     /// de novo, toca outra vez.
     fn play_seam(&mut self, ctx: &egui::Context) {
@@ -687,7 +670,7 @@ impl Core {
         ctx: &egui::Context,
         actions: Vec<Action>,
         mut frame: Option<&mut eframe::Frame>,
-    ) -> Scene {
+    ) -> (Scene, view::Shown) {
         for a in actions {
             self.handle(ctx, a);
         }
@@ -754,7 +737,19 @@ impl Core {
                 ctx.request_repaint_of(id);
             }
         }
-        let mut scene = Scene::from_state(&self.session.state, video);
+        // Na troca de vídeo, a tela toda continua no anterior até o novo abrir
+        let state = &self.session.state;
+        let probe = state
+            .current_name()
+            .and_then(|n| self.gallery.probe(n))
+            .map(|(_, probe)| probe);
+        let (shown, left) =
+            self.current
+                .shown(state, probe, self.session.settings.alerta_bitrate, now);
+        if let Some(left) = left {
+            ctx.request_repaint_after(left);
+        }
+        let mut scene = Scene::new(&self.session.state, &shown, video);
         scene.text = self
             .session
             .slides
@@ -767,7 +762,7 @@ impl Core {
         scene.progress = self
             .current
             .progress(&self.session.state, self.session.settings.progresso);
-        scene
+        (scene, shown)
     }
 }
 
@@ -928,7 +923,7 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     }
     let mut core = cell.lock();
     let core = &mut *core;
-    let scene = core.tick(&ctx, actions, None);
+    let (scene, shown) = core.tick(&ctx, actions, None);
     core.session.projection.keep_on_monitor(&ctx);
     if ctx.viewport_id() == core.driver_id() {
         // A janela condutora da projeção redesenha a cada vsync do projetor: é o
@@ -948,7 +943,7 @@ fn projection_ui(ui: &mut egui::Ui, cell: &CoreCell) {
     {
         ctx.set_cursor_icon(egui::CursorIcon::None);
     }
-    core.draw_screen(ui, &scene, false);
+    core.draw_screen(ui, &scene, shown, false);
 }
 
 /// Desenha `draw` dentro de `frame` (a tela simulada na projeção), com preto
@@ -1006,10 +1001,10 @@ impl eframe::App for CuratorApp {
 
         core.dismiss_sticky_toast(&ctx);
         let actions = view::input_actions(&ctx, core.keys(), &core.session.panels.menu);
-        let scene = core.tick(&ctx, actions, Some(frame));
+        let (scene, shown) = core.tick(&ctx, actions, Some(frame));
 
         let core = &mut *core;
-        core.draw_screen(ui, &scene, true);
+        core.draw_screen(ui, &scene, shown, true);
         crate::diag::first_frame();
         // O temporizador dos avisos rápidos corre aqui, na janela principal
         if let Some((_, since)) = core.toast.as_ref().filter(|_| !core.toast_sticky) {

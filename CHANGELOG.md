@@ -19,6 +19,9 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
 
 ### Correções
 
+- Na troca de vídeo, enquanto o novo abre, o vídeo anterior continua na
+  tela com o escurecer, a letra e a borda de excluído dele (antes, por até
+  1 s, já apareciam os do vídeo novo).
 - Cor apagada mas uniforme (um mar ou uma seda em ciano acinzentado) não
   fica mais em "Sem cor": fica com a cor dela. Os cinzas com tons leves para
   vários lados continuam em "Sem cor". Vale para os vídeos já analisados com

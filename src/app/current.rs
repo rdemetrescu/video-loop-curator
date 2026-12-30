@@ -9,7 +9,7 @@ use crate::seam::{Phase, Seam, MIN_DURATION};
 use crate::settings::BitrateAlert;
 use crate::state::AppState;
 use crate::video_info::VideoInfo;
-use crate::view;
+use crate::view::{self, Shown};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -80,16 +80,13 @@ pub struct Current<P: Playback = Player> {
     loaded: Option<usize>,
     /// Quando ele começou a abrir.
     load_started: Instant,
-    /// O vídeo que a tela mostra (contador, nome, dados, marcações).
-    shown: Option<usize>,
+    /// O que a tela mostrou por último: na troca, continua até o mpv abrir
+    /// o novo, e aí tudo muda junto.
+    shown: Option<Shown>,
     /// Modo emenda (j) e quando a fase atual começou.
     seam: Option<(Seam, Instant)>,
     /// Tamanho do arquivo do vídeo atual (lido uma vez por vídeo).
     file_size: Option<(PathBuf, Option<u64>)>,
-    /// Os últimos dados mostrados do vídeo tocando: na troca, continuam até
-    /// o mpv ter os do novo, e aí mudam todos juntos (sem piscar nem misturar
-    /// os dois vídeos).
-    shown_info: Option<VideoInfo>,
 }
 
 impl<P: Playback> Current<P> {
@@ -101,7 +98,6 @@ impl<P: Playback> Current<P> {
             shown: None,
             seam: None,
             file_size: None,
-            shown_info: None,
         }
     }
 
@@ -163,27 +159,6 @@ impl<P: Playback> Current<P> {
             }
         }
         player.set_speed(state.current_look().speed);
-    }
-
-    /// Na troca de vídeo, o anterior, que a tela continua mostrando até o
-    /// player abrir o novo: aí contador, nome, dados e imagem mudam juntos (e
-    /// não cada um quando o seu dado chega). Com ele, quanto falta para
-    /// soltar (até [`MAX_HOLD`]). None: mostrar o atual.
-    pub fn held(&mut self, state: &AppState, now: Instant) -> Option<(usize, Duration)> {
-        let waited = now.saturating_duration_since(self.load_started);
-        let opening = !state.in_gallery()
-            && state.current_name().is_some()
-            && self.player.as_ref().is_some_and(|p| !p.measures_fresh())
-            && waited < MAX_HOLD;
-        match self.shown {
-            Some(i) if opening && i != state.index() && i < state.video_names().len() => {
-                Some((i, MAX_HOLD - waited))
-            }
-            _ => {
-                self.shown = Some(state.index());
-                None
-            }
-        }
     }
 
     /// Modo emenda ligado.
@@ -259,21 +234,31 @@ impl<P: Playback> Current<P> {
         })
     }
 
-    /// Dados do vídeo atual para a barra. Na galeria o mpv não está tocando
-    /// o selecionado: as medidas são as do ffprobe (`gallery_probe`), se já
-    /// medidas. Na troca de vídeo, os dados do anterior continuam até o mpv
-    /// ter os do novo.
-    pub fn info(
+    /// O vídeo que a tela mostra neste quadro, com os dados dele. Na troca
+    /// de vídeo, continua o anterior até o mpv abrir o novo (no máximo
+    /// [`MAX_HOLD`]): aí contador, nome, marcações, cores, dados e
+    /// escurecer mudam juntos (e não cada um quando o seu dado chega). Com
+    /// ele, quanto falta para soltar (None: não está segurando).
+    ///
+    /// Na galeria o mpv não está tocando o selecionado: as medidas são as do
+    /// ffprobe (`gallery_probe`), se já medidas.
+    pub fn shown(
         &mut self,
         state: &AppState,
-        in_gallery: bool,
         gallery_probe: Option<Probe>,
         alert: BitrateAlert,
-    ) -> VideoInfo {
+        now: Instant,
+    ) -> (Shown, Option<Duration>) {
+        let in_gallery = state.in_gallery();
         let player = self.player.as_ref().filter(|_| !in_gallery);
-        if player.is_some_and(|p| !p.measures_fresh()) {
-            if let Some(info) = self.shown_info {
-                return info;
+        let waited = now.saturating_duration_since(self.load_started);
+        let opening = player.is_some_and(|p| !p.measures_fresh()) && waited < MAX_HOLD;
+        if let Some(last) = self.shown.as_ref() {
+            if opening
+                && state.current_name().is_some()
+                && last.name.as_deref() != state.current_name()
+            {
+                return (last.clone(), Some(MAX_HOLD - waited));
             }
         }
         let path = state.current_path();
@@ -295,10 +280,9 @@ impl<P: Playback> Current<P> {
             audio: name.and_then(|n| state.sound(n)),
             ..VideoInfo::measured(probe, bytes, alert)
         };
-        if player.is_some() {
-            self.shown_info = Some(info);
-        }
-        info
+        let shown = Shown::of(state, info);
+        self.shown = Some(shown.clone());
+        (shown, None)
     }
 }
 
@@ -368,31 +352,50 @@ mod tests {
         AppState::open(store, "pasta".into()).unwrap()
     }
 
+    /// O nome do vídeo mostrado e se está segurando.
+    fn shown_name(c: &mut Current<Fake>, s: &AppState, t: Instant) -> (Option<String>, bool) {
+        let (shown, left) = c.shown(s, None, BitrateAlert::default(), t);
+        (shown.name, left.is_some())
+    }
+
     #[test]
-    /// Na troca, a tela segura o vídeo anterior até o novo abrir, ou até
-    /// 1 s; aí tudo muda junto.
+    /// Na troca, a tela segura o vídeo anterior (nome, dados e escurecer)
+    /// até o novo abrir, ou até 1 s; aí tudo muda junto.
     fn troca_de_uma_vez() {
         let t0 = Instant::now();
         let (mut s, mut c) = (state(), current(t0));
+        let a = Some("a.mp4".to_string());
         c.sync(&s, false, t0);
         assert_eq!(fake(&mut c).loaded, [PathBuf::from("pasta/a.mp4")]);
         fake(&mut c).fresh = true;
-        assert_eq!(c.held(&s, t0), None);
+        let alert = BitrateAlert::default();
+        let (first, _) = c.shown(&s, None, alert, t0);
+        assert_eq!(first.name, a);
 
         s.apply(Action::Next);
+        s.toggle_tag(0); // o b.mp4 fica escurecido
         c.sync(&s, false, t0);
         assert_eq!(fake(&mut c).loaded.len(), 2);
         let ms = Duration::from_millis;
-        assert_eq!(c.held(&s, t0 + ms(300)), Some((0, ms(700))));
-        // O novo abriu: mostra ele
+        let (held, left) = c.shown(&s, None, alert, t0 + ms(300));
+        assert_eq!(left, Some(ms(700)));
+        assert_eq!(held, first);
+        assert!(!held.look.dimmed);
+        // O novo abriu: mostra ele, já com os dados e o escurecer dele
         fake(&mut c).fresh = true;
-        assert_eq!(c.held(&s, t0 + ms(400)), None);
+        let (new, left) = c.shown(&s, None, alert, t0 + ms(400));
+        assert_eq!((new.name.as_deref(), left), (Some("b.mp4"), None));
+        assert!(new.look.dimmed);
+        assert_ne!(new.info, first.info);
 
         // Um vídeo que não abre: depois de 1 s, mostra o novo assim mesmo
         s.apply(Action::Next);
         c.sync(&s, false, t0 + ms(500));
-        assert!(c.held(&s, t0 + ms(900)).is_some());
-        assert_eq!(c.held(&s, t0 + ms(1600)), None);
+        assert_eq!(
+            shown_name(&mut c, &s, t0 + ms(900)),
+            (Some("b.mp4".into()), true)
+        );
+        assert_eq!(shown_name(&mut c, &s, t0 + ms(1600)), (a, false));
     }
 
     #[test]
@@ -440,26 +443,22 @@ mod tests {
     }
 
     #[test]
-    /// Na troca, os dados do vídeo anterior continuam até o mpv ter os do
-    /// novo; na galeria, são os do ffprobe.
-    fn dados_mudam_junto_com_o_video() {
+    /// Na galeria, os dados são os do ffprobe, e nada fica segurado.
+    fn galeria_usa_o_ffprobe() {
         let t0 = Instant::now();
         let (mut s, mut c) = (state(), current(t0));
         let alert = BitrateAlert::default();
         c.sync(&s, false, t0);
-        fake(&mut c).fresh = true;
-        let first = c.info(&s, false, None, alert);
+        let (playing, _) = c.shown(&s, None, alert, t0);
+        s.apply(Action::ToggleGallery);
         s.apply(Action::Next);
-        c.sync(&s, false, t0); // abrindo o b.mp4: medidas ainda do a.mp4
-        assert_eq!(c.info(&s, false, None, alert), first);
-        fake(&mut c).fresh = true;
-        assert_ne!(c.info(&s, false, None, alert), first);
         let probe = Probe {
             fps: Some(25.0),
             ..Probe::default()
         };
-        let gallery = c.info(&s, true, Some(probe), alert);
-        assert_eq!(gallery, c.info(&s, true, Some(probe), alert));
-        assert_ne!(gallery, first);
+        let (gallery, left) = c.shown(&s, Some(probe), alert, t0);
+        assert_eq!((gallery.name.as_deref(), left), (Some("b.mp4"), None));
+        assert_ne!(gallery.info, playing.info);
+        assert_eq!(gallery.info.fps, Some(25.0));
     }
 }

@@ -78,10 +78,10 @@ pub fn gallery_area(screen: Rect, mode: DisplayMode) -> Rect {
 pub(super) fn draw_gallery(
     ui: &mut egui::Ui,
     state: &AppState,
+    shown: &Shown,
     scene: &Scene,
     gallery: &GalleryView,
     peek: bool,
-    info: &VideoInfo,
     extra_error: Option<&str>,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -192,7 +192,7 @@ pub(super) fn draw_gallery(
         );
     }
     if full || peek {
-        draw_gallery_bar(ui.ctx(), state, gallery, info, extra_error);
+        draw_gallery_bar(ui.ctx(), state, gallery, shown, extra_error);
     }
     actions
 }
@@ -325,10 +325,10 @@ pub(super) fn draw_gallery_bar(
     ctx: &egui::Context,
     state: &AppState,
     gallery: &GalleryView,
-    info: &VideoInfo,
+    shown: &Shown,
     extra_error: Option<&str>,
 ) {
-    let shown = egui::Area::new(egui::Id::unique("barra-galeria"))
+    let area = egui::Area::new(egui::Id::unique("barra-galeria"))
         .anchor(Align2::LEFT_BOTTOM, Vec2::new(16.0, -10.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -338,7 +338,7 @@ pub(super) fn draw_gallery_bar(
                 .inner_margin(Margin::symmetric(12, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        info_row(ui, state, info, !gallery.cells.is_empty());
+                        info_row(ui, state, shown, !gallery.cells.is_empty());
                         let gray = NOTE_COLOR;
                         let (cols, rows) = state.grid();
                         ui.label(
@@ -372,7 +372,7 @@ pub(super) fn draw_gallery_bar(
                     });
                 });
         });
-    note_bottom_bar(ctx, shown.response.rect);
+    note_bottom_bar(ctx, area.response.rect);
 }
 /// O rodapé da galeria: as teclas dela.
 pub(super) const GALLERY_FOOTER: &[(&[Action], &str)] = &[

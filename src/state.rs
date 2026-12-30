@@ -280,16 +280,6 @@ impl AppState {
         Ok(state)
     }
 
-    /// Cópia para desenhar com outro vídeo como o atual: na troca de vídeo,
-    /// a tela continua mostrando o anterior até o novo abrir (veja
-    /// `app::current::Current::held`).
-    pub fn showing(&self, idx: usize) -> AppState {
-        let mut copy = self.clone();
-        copy.idx = idx;
-        copy.no_current = false;
-        copy
-    }
-
     /// Se há uma pasta aberta (veja `without_folder`).
     pub fn has_folder(&self) -> bool {
         !self.video_dir.as_os_str().is_empty()

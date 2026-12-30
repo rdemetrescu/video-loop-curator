@@ -28,6 +28,7 @@ pub use settings::*;
 pub use shortcuts::*;
 pub use widgets::*;
 
+use crate::analysis::VideoAnalysis;
 use crate::curation::{Mark, Status};
 use crate::fonts::FontCatalog;
 use crate::monitors::Monitor;
@@ -62,6 +63,38 @@ const KBD_CREATES: Color32 = Color32::from_rgb(0x16, 0x65, 0x34);
 const KBD_DELETES: Color32 = Color32::from_rgb(0x99, 0x1b, 0x1b);
 const BORDER_GRAY: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
 
+/// O vídeo que a tela mostra neste quadro e o que se mostra dele: o
+/// contador, o nome, as marcações, as cores e os dados. Na troca de vídeo é
+/// o anterior até o novo abrir (veja `app::current::Current::shown`): por
+/// isso a barra, os indicadores e a cena leem daqui, e não do vídeo atual do
+/// [`AppState`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    /// O vídeo (None: nenhum na tela).
+    pub name: Option<String>,
+    /// "5 / 102"; "– / 102" com o atual fora do filtro.
+    pub counter: String,
+    pub mark: Mark,
+    pub look: Look,
+    pub colors: Option<VideoAnalysis>,
+    /// A tela (`info.screen`) entra depois, conforme a janela.
+    pub info: VideoInfo,
+}
+
+impl Shown {
+    /// O vídeo atual do `state`.
+    pub fn of(state: &AppState, info: VideoInfo) -> Self {
+        Shown {
+            name: state.current_name().map(str::to_string),
+            counter: counter_label(state),
+            mark: state.current_mark(),
+            look: state.current_look(),
+            colors: state.current_colors().cloned(),
+            info,
+        }
+    }
+}
+
 /// O que as janelas de projeção precisam para desenhar o mesmo quadro.
 #[derive(Clone, Default)]
 pub struct Scene {
@@ -93,8 +126,9 @@ pub struct Progress {
 }
 
 impl Scene {
-    pub fn from_state(state: &AppState, video: Option<(egui::TextureId, Vec2)>) -> Self {
-        let look = state.current_look();
+    /// `shown`: o vídeo na tela (na troca, o anterior: veja [`Shown`]).
+    pub fn new(state: &AppState, shown: &Shown, video: Option<(egui::TextureId, Vec2)>) -> Self {
+        let look = shown.look;
         Scene {
             video,
             dimmed: look.dimmed,
@@ -132,19 +166,20 @@ pub(super) fn reveal_click(ui: &egui::Ui) -> Option<Action> {
 pub fn draw_main(
     ui: &mut egui::Ui,
     state: &AppState,
+    shown: &Shown,
     scene: &Scene,
     gallery: Option<&GalleryView>,
     peek: bool,
-    info: &VideoInfo,
     extra_error: Option<&str>,
 ) -> Vec<Action> {
     reset_bottom_bar(ui.ctx());
     if let Some(gallery) = gallery {
-        return draw_gallery(ui, state, scene, gallery, peek, info, extra_error);
+        return draw_gallery(ui, state, shown, scene, gallery, peek, extra_error);
     }
     let rect = ui.max_rect();
     let painter = ui.painter();
-    if state.current_name().is_some() {
+    let info = &shown.info;
+    if shown.name.is_some() {
         draw_scene(painter, rect, scene, info.screen);
     } else {
         // Sem vídeo (nenhuma pasta aberta, pasta vazia ou nenhum vídeo nos
@@ -152,7 +187,7 @@ pub fn draw_main(
         // nem a letra passando à toa
         painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
     }
-    if state.current_look().excluded {
+    if shown.look.excluded {
         draw_exclusion_border(painter, rect);
     }
     let mut actions = Vec::new();
@@ -163,13 +198,13 @@ pub fn draw_main(
         actions.extend(reveal_click(ui));
     }
     match state.display_mode() {
-        DisplayMode::Full => actions.extend(draw_hud(ui.ctx(), rect, state, info, extra_error)),
-        DisplayMode::Indicators => draw_indicators(ui.ctx(), rect, state),
-        DisplayMode::VideoOnly if peek => draw_indicators(ui.ctx(), rect, state),
+        DisplayMode::Full => actions.extend(draw_hud(ui.ctx(), rect, state, shown, extra_error)),
+        DisplayMode::Indicators => draw_indicators(ui.ctx(), rect, &shown.mark),
+        DisplayMode::VideoOnly if peek => draw_indicators(ui.ctx(), rect, &shown.mark),
         DisplayMode::VideoOnly => {}
     }
     if peek && state.display_mode() != DisplayMode::Full {
-        draw_info_overlay(ui.ctx(), rect, state, info);
+        draw_info_overlay(ui.ctx(), rect, state, shown);
     }
     if let Some(progress) = scene.progress {
         draw_progress(ui.ctx(), rect, progress);
