@@ -64,7 +64,13 @@ pub fn draw_monitor_panel(
                     if ui.button("◼ Parar projeção (Esc)").clicked() {
                         actions.push(Action::StopProjection);
                     }
-                } else if ui.button("▶ Projetar (F11)").clicked() {
+                } else if ui
+                    .button(format!(
+                        "▶ Projetar ({})",
+                        own_key(Win::Monitors, Action::ToggleProjection)
+                    ))
+                    .clicked()
+                {
                     actions.push(Action::ToggleProjection);
                 }
             });
@@ -401,7 +407,11 @@ pub fn draw_filter_panel(
         .show(ctx, |ui| {
             ui.set_max_width(300.0);
             let mut set = |action| event = Some(action);
-            section_title(ui, "Avaliação", Some("a"));
+            section_title(
+                ui,
+                "Avaliação",
+                Some(&own_key(Win::Filters, Action::CycleRatingFilter)),
+            );
             let rating =
                 |f: RatingFilter| format!("{} ({})", f.label(), state.count_with(|s| s.rating = f));
             if let Some(f) = choice(
@@ -415,7 +425,11 @@ pub fn draw_filter_panel(
                 set(Action::SetRatingFilter(f));
             }
             ui.add_space(SECTION_GAP);
-            section_title(ui, "Tipo", Some("t"));
+            section_title(
+                ui,
+                "Tipo",
+                Some(&own_key(Win::Filters, Action::CycleKindFilter)),
+            );
             let kind =
                 |f: KindFilter| format!("{} ({})", f.label(), state.count_with(|s| s.kind = f));
             if let Some(f) = choice(
@@ -429,7 +443,11 @@ pub fn draw_filter_panel(
                 set(Action::SetKindFilter(f));
             }
             ui.add_space(SECTION_GAP);
-            section_title(ui, "Emenda do loop", Some("l"));
+            section_title(
+                ui,
+                "Emenda do loop",
+                Some(&own_key(Win::Filters, Action::CycleLoopFilter)),
+            );
             let seam =
                 |f: LoopFilter| format!("{} ({})", f.label(), state.count_with(|s| s.loop_ = f));
             if let Some(f) = choice(
@@ -465,7 +483,15 @@ pub fn draw_filter_panel(
                     event = Some(Action::SetColorFilter(i));
                 }
                 ui.add_space(4.0);
-                ui.weak("← → trocam o vídeo · g galeria · Shift+F limpa tudo · f ou Esc fecha");
+                let video = |action| key_for(Place::Video, action).unwrap_or_default().0;
+                ui.weak(format!(
+                    "{} {} trocam o vídeo · {} galeria · {} limpa tudo · {} ou Esc fecha",
+                    video(Action::Prev),
+                    video(Action::Next),
+                    video(Action::ToggleGallery),
+                    own_key(Win::Filters, Action::ClearFilters),
+                    own_key(Win::Filters, Action::ToggleFilterPanel),
+                ));
                 ui.separator();
             } else {
                 ui.label("As cores dos vídeos desta pasta ainda não foram analisadas.");
@@ -760,6 +786,12 @@ pub(super) const SECTION_GAP: f32 = 12.0;
 
 /// Título de seção das janelas, no amarelo do app, com a tecla que a
 /// controla em cinza ao lado (os filtros: "Tipo  t").
+/// A tecla de `action` com a janela `win` aberta (ver
+/// [`super::WINDOW_KEYS`]).
+fn own_key(win: Win, action: Action) -> String {
+    key_for(Place::Window(win), action).unwrap_or_default().0
+}
+
 fn section_title(ui: &mut egui::Ui, title: &str, key: Option<&str>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).strong().size(15.0).color(YELLOW));
@@ -846,7 +878,10 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: SimulatedScreen, actions: &mu
         // Como os botões das resoluções: o escolhido em azul (o mesmo que o r)
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label("Na projeção (r):");
+            ui.label(format!(
+                "Na projeção ({}):",
+                own_key(Win::Monitors, Action::ToggleSimulatedSize)
+            ));
             let sizes = [false, true];
             let label = |exact| {
                 if exact {
@@ -871,9 +906,13 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: SimulatedScreen, actions: &mu
         });
     });
     ui.label(
-        RichText::new("v liga e desliga a simulação; r troca o tamanho na projeção")
-            .size(12.0)
-            .color(NOTE_COLOR),
+        RichText::new(format!(
+            "{} liga e desliga a simulação; {} troca o tamanho na projeção",
+            own_key(Win::Monitors, Action::ToggleSimulation),
+            own_key(Win::Monitors, Action::ToggleSimulatedSize)
+        ))
+        .size(12.0)
+        .color(NOTE_COLOR),
     );
 }
 

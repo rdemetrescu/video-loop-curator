@@ -338,9 +338,8 @@ pub fn window_actions(ctx: &egui::Context, win: Win, behind: Place) -> Vec<Actio
         let mut out = Vec::new();
         for (key, m, repeat) in pressed(i) {
             let ctrl = m.ctrl || m.command || m.mac_cmd;
-            let plain = !ctrl && !m.alt && !m.shift;
             let action = match key {
-                _ if ctrl || m.alt => action_for(Place::Window, key, m, repeat),
+                _ if ctrl || m.alt => action_for(Place::Window(win), key, m, repeat),
                 _ if win.passes_through(key) => action_for(behind, key, m, repeat),
                 Key::Escape if popup => None,
                 Key::Escape => Some(Action::Escape),
@@ -360,9 +359,9 @@ pub fn window_actions(ctx: &egui::Context, win: Win, behind: Place) -> Vec<Actio
                 }
                 _ if is_navigation(key) => None,
                 _ if repeat => None,
-                // ?/F1 (os atalhos que valem também nas janelas)
-                _ => action_for(Place::Window, key, m, false)
-                    .or_else(|| window_key(win, key, m, plain)),
+                // As teclas da janela e ?/F1 (os atalhos que valem também
+                // nas janelas)
+                _ => action_for(Place::Window(win), key, m, false),
             };
             out.extend(action);
         }
@@ -378,40 +377,6 @@ pub fn window_actions(ctx: &egui::Context, win: Win, behind: Place) -> Vec<Actio
         })
     });
     actions
-}
-
-/// As teclas próprias de cada janela (sem Ctrl nem Alt).
-fn window_key(win: Win, key: Key, m: egui::Modifiers, plain: bool) -> Option<Action> {
-    match (win, key) {
-        (Win::Filters, Key::F) if m.shift => Some(Action::ClearFilters),
-        (Win::Filters, Key::F) if plain => Some(Action::ToggleFilterPanel),
-        (Win::Filters, Key::A) if plain => Some(Action::CycleRatingFilter),
-        (Win::Filters, Key::T) if plain => Some(Action::CycleKindFilter),
-        (Win::Filters, Key::L) if plain => Some(Action::CycleLoopFilter),
-        (Win::Monitors, Key::M) if plain => Some(Action::ToggleMonitorPanel),
-        (Win::Monitors, Key::V) if plain => Some(Action::ToggleSimulation),
-        (Win::Monitors, Key::R) if plain => Some(Action::ToggleSimulatedSize),
-        (Win::Monitors, Key::F11) => Some(Action::ToggleProjection),
-        (Win::Monitors, _) if plain => monitor_number(key).map(Action::ToggleMonitor),
-        (Win::Purge, Key::X) if m.shift => Some(Action::TogglePurgePanel),
-        _ => None,
-    }
-}
-
-/// Tecla 1 a 9: o número do monitor.
-fn monitor_number(key: Key) -> Option<usize> {
-    const NUMBERS: [Key; 9] = [
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-        Key::Num8,
-        Key::Num9,
-    ];
-    NUMBERS.iter().position(|k| *k == key).map(|i| i + 1)
 }
 
 #[cfg(test)]

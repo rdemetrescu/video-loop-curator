@@ -4,8 +4,10 @@
 //! qual é a tecla de uma ação ([`key_for`]).
 //!
 //! As teclas próprias de cada janela (a, t, l nos filtros; 1 a 9 nos
-//! monitores...) ficam em `keys::window_key`: cada janela as mostra.
+//! monitores...) ficam em [`WINDOW_KEYS`]: cada janela as mostra (pedindo
+//! a [`key_for`]), e não entram na lista de atalhos.
 
+use super::Win;
 use crate::action::Action;
 use crate::curation::Status;
 use crate::state::{TAG_CONTADOR, TAG_DEVAGAR, TAG_ESCURECER, TAG_LETRA_PRETA};
@@ -24,6 +26,8 @@ pub enum Scope {
     Everywhere,
     /// Depois do t (o menu de texto).
     TextMenu,
+    /// Só com esta janela aberta (as teclas dela).
+    Window(Win),
 }
 
 /// Onde estão as teclas agora.
@@ -31,7 +35,8 @@ pub enum Scope {
 pub enum Place {
     Video,
     Gallery,
-    Window,
+    /// Com esta janela aberta.
+    Window(Win),
     TextMenu,
 }
 
@@ -43,6 +48,7 @@ impl Scope {
             Scope::Main => matches!(place, Place::Video | Place::Gallery),
             Scope::Everywhere => place != Place::TextMenu,
             Scope::TextMenu => place == Place::TextMenu,
+            Scope::Window(win) => place == Place::Window(win),
         }
     }
 }
@@ -561,8 +567,83 @@ pub const TEXT_MENU: &[Shortcut] = &[
     ),
 ];
 
-fn all() -> impl Iterator<Item = &'static Shortcut> {
+/// As teclas próprias das janelas (sem Ctrl nem Alt). A tecla que abre
+/// uma janela também a fecha.
+pub const WINDOW_KEYS: &[Shortcut] = &[
+    row(
+        Window(Win::Filters),
+        &[bind(Key::F, PLAIN, Action::ToggleFilterPanel)],
+        "Fecha os filtros",
+    ),
+    row(
+        Window(Win::Filters),
+        &[bind(Key::F, SHIFT, Action::ClearFilters)],
+        "Limpa todos os filtros",
+    ),
+    row(
+        Window(Win::Filters),
+        &[bind(Key::A, PLAIN, Action::CycleRatingFilter)],
+        "Avaliação",
+    ),
+    row(
+        Window(Win::Filters),
+        &[bind(Key::T, PLAIN, Action::CycleKindFilter)],
+        "Tipo",
+    ),
+    row(
+        Window(Win::Filters),
+        &[bind(Key::L, PLAIN, Action::CycleLoopFilter)],
+        "Emenda do loop",
+    ),
+    row(
+        Window(Win::Monitors),
+        &[bind(Key::M, PLAIN, Action::ToggleMonitorPanel)],
+        "Fecha os monitores",
+    ),
+    row(
+        Window(Win::Monitors),
+        &[bind(Key::V, PLAIN, Action::ToggleSimulation)],
+        "Liga e desliga a tela simulada",
+    ),
+    row(
+        Window(Win::Monitors),
+        &[bind(Key::R, PLAIN, Action::ToggleSimulatedSize)],
+        "Tela simulada na projeção: o maior possível / tamanho real",
+    ),
+    row(
+        Window(Win::Monitors),
+        &[bind(Key::F11, ANY, Action::ToggleProjection)],
+        "Projetar / parar a projeção",
+    ),
+    row(
+        Window(Win::Monitors),
+        &[
+            bind(Key::Num1, PLAIN, Action::ToggleMonitor(1)),
+            bind(Key::Num2, PLAIN, Action::ToggleMonitor(2)),
+            bind(Key::Num3, PLAIN, Action::ToggleMonitor(3)),
+            bind(Key::Num4, PLAIN, Action::ToggleMonitor(4)),
+            bind(Key::Num5, PLAIN, Action::ToggleMonitor(5)),
+            bind(Key::Num6, PLAIN, Action::ToggleMonitor(6)),
+            bind(Key::Num7, PLAIN, Action::ToggleMonitor(7)),
+            bind(Key::Num8, PLAIN, Action::ToggleMonitor(8)),
+            bind(Key::Num9, PLAIN, Action::ToggleMonitor(9)),
+        ],
+        "Liga e desliga cada monitor",
+    ),
+    row(
+        Window(Win::Purge),
+        &[bind(Key::X, SHIFT, Action::TogglePurgePanel)],
+        "Fecha a janela de apagar",
+    ),
+];
+
+/// As linhas da lista de atalhos (a janela de atalhos, o --help, o README).
+fn listed() -> impl Iterator<Item = &'static Shortcut> {
     SECTIONS.iter().flat_map(|s| s.shortcuts).chain(TEXT_MENU)
+}
+
+fn all() -> impl Iterator<Item = &'static Shortcut> {
+    listed().chain(WINDOW_KEYS)
 }
 
 /// O que a tecla faz em `place` (segurada, só as que repetem).
@@ -606,7 +687,17 @@ pub fn tag_key(tag: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const PLACES: [Place; 4] = [Place::Video, Place::Gallery, Place::Window, Place::TextMenu];
+    const PLACES: [Place; 9] = [
+        Place::Video,
+        Place::Gallery,
+        Place::TextMenu,
+        Place::Window(Win::Fonts),
+        Place::Window(Win::Filters),
+        Place::Window(Win::Monitors),
+        Place::Window(Win::Settings),
+        Place::Window(Win::Text),
+        Place::Window(Win::Purge),
+    ];
 
     #[test]
     /// Nenhuma tecla vale duas coisas no mesmo lugar: uma tecla nova não
@@ -665,6 +756,11 @@ mod tests {
         assert_eq!(key_for(Place::TextMenu, Action::NextSlide).unwrap().0, "n");
         assert_eq!(key_for(Place::Video, Action::NextSlide).unwrap().0, "PgDn");
         assert_eq!(tag_key(TAG_ESCURECER).as_deref(), Some("e"));
+        let filters = Place::Window(Win::Filters);
+        assert_eq!(key_for(filters, Action::CycleKindFilter).unwrap().0, "t");
+        assert_eq!(key_for(filters, Action::ClearFilters).unwrap().0, "Shift+F");
+        let monitors = Place::Window(Win::Monitors);
+        assert_eq!(key_for(monitors, Action::ToggleMonitor(3)).unwrap().0, "3");
         assert_eq!(tag_key("outra"), None);
     }
 
@@ -686,7 +782,7 @@ mod tests {
                 }
             })
             .collect();
-        for s in all().filter(|s| !s.bindings.is_empty()) {
+        for s in listed().filter(|s| !s.bindings.is_empty()) {
             for k in s.keys() {
                 assert!(
                     tokens.contains(&k.as_str()),
