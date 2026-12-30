@@ -111,7 +111,7 @@ pub fn draw_font_panel(
     scroll_to_current: bool,
 ) -> Option<LyricsStyle> {
     let mut new = style.clone();
-    draggable_down(
+    draggable_off_screen(
         egui::Window::new("Fonte da letra")
         .open(open)
         .collapsible(false)
@@ -324,7 +324,7 @@ pub fn draw_text_panel(
         event = Some(TextPanelEvent::Save);
     }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-    draggable_down(
+    draggable_off_screen(
         egui::Window::new("Texto da letra")
             .open(open)
             .collapsible(false)
@@ -405,7 +405,7 @@ pub fn draw_filter_panel(
     analyzing: Option<(usize, usize)>,
 ) -> Option<Action> {
     let mut event = None;
-    draggable_down(
+    draggable_off_screen(
         egui::Window::new("Filtros")
             .open(open)
             .collapsible(false)
@@ -802,28 +802,32 @@ fn own_key(win: Win, action: Action) -> String {
 }
 
 /// Quanto do título de uma janela fica na tela quando ela é arrastada para
-/// baixo.
-const TITLE_LEFT_VISIBLE: f32 = 36.0;
+/// fora: a altura dele, embaixo; a largura, nos lados.
+const TITLE_LEFT_VISIBLE: Vec2 = Vec2::new(120.0, 36.0);
 
-/// A janela `window` (de id `name`) pode ser arrastada para baixo até
-/// sobrar na tela só o título dela (por onde se arrasta de volta), para ver
-/// a letra grande, ou o vídeo, atrás; para cima e para os lados, só até a
-/// borda da janela do app. O egui só deixa a janela inteira dentro do
-/// retângulo dado: ele desce, abaixo da tela, a altura da janela (a do
-/// quadro anterior) menos o título.
-pub(super) fn draggable_down<'a>(
+/// A janela `window` (de id `name`) pode ser arrastada para fora da tela,
+/// para baixo e para os lados, até sobrar só um pedaço do título dela (por
+/// onde se arrasta de volta): para ver a letra grande, ou o vídeo, atrás.
+/// Para cima, só até a borda (o título não sumiria). O egui só deixa a
+/// janela inteira dentro do retângulo dado: ele passa da tela o tamanho da
+/// janela (a do quadro anterior) menos o pedaço do título.
+pub(super) fn draggable_off_screen<'a>(
     window: egui::Window<'a>,
     ctx: &egui::Context,
     name: &str,
 ) -> egui::Window<'a> {
     let id = window_id(name);
     let mut limits = ctx.content_rect();
-    let height = ctx.memory(|m| m.area_rect(id)).map_or(0.0, |r| r.height());
-    limits.max.y += (height - TITLE_LEFT_VISIBLE).max(0.0);
+    if let Some(size) = ctx.memory(|m| m.area_rect(id)).map(|r| r.size()) {
+        let out = (size - TITLE_LEFT_VISIBLE).max(Vec2::ZERO);
+        limits.min.x -= out.x;
+        limits.max.x += out.x;
+        limits.max.y += out.y;
+    }
     window.id(id).constrain_to(limits)
 }
 
-/// O id de uma janela que pode descer (ver [`draggable_down`]).
+/// O id de uma janela que pode sair da tela (ver [`draggable_off_screen`]).
 pub(super) fn window_id(name: &str) -> egui::Id {
     egui::Id::unique(("janela", name))
 }
@@ -1130,42 +1134,52 @@ mod keyboard_tests {
     }
 
     #[test]
-    /// A janela de fonte desce pelo título até sobrar só ele na tela (para
-    /// ver a letra grande atrás), e não some.
-    fn janela_de_fonte_desce_ate_sobrar_o_titulo() {
+    /// A janela de fonte sai da tela pelo título, para baixo e para os
+    /// lados, até sobrar só um pedaço dele (para ver a letra grande atrás),
+    /// e não some.
+    fn janela_de_fonte_sai_da_tela_ate_sobrar_o_titulo() {
         let mut h = fonts_harness();
         h.run();
         let screen = h.ctx.content_rect();
-        let window = || window_id("fonte");
-        let height = h.ctx.memory(|m| m.area_rect(window())).unwrap().height();
-        assert!(height > TITLE_LEFT_VISIBLE + 100.0);
-        // No título, ao lado do nome
-        let from =
-            h.ctx.memory(|m| m.area_rect(window())).unwrap().left_top() + Vec2::new(200.0, 12.0);
-        let to = from + Vec2::new(0.0, 5000.0);
+        let window =
+            |h: &Harness<Fonts>| h.ctx.memory(|m| m.area_rect(window_id("fonte"))).unwrap();
+        assert!(window(&h).height() > TITLE_LEFT_VISIBLE.y + 100.0);
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        h.event(egui::Event::PointerMoved(from));
-        h.step();
-        h.event(button(from, true));
-        h.step();
-        for step in 1..=10 {
-            h.event(egui::Event::PointerMoved(
-                from + (to - from) * step as f32 / 10.0,
-            ));
+        // Arrasta pelo título, ao lado do nome
+        let drag = |h: &mut Harness<Fonts>, by: Vec2| {
+            let from = window(h).left_top() + Vec2::new(200.0, 12.0);
+            let to = from + by;
+            h.event(egui::Event::PointerMoved(from));
             h.step();
-        }
-        h.event(button(to, false));
-        h.run();
-        let rect = h.ctx.memory(|m| m.area_rect(window())).unwrap();
+            h.event(button(from, true));
+            h.step();
+            for step in 1..=10 {
+                h.event(egui::Event::PointerMoved(from + by * step as f32 / 10.0));
+                h.step();
+            }
+            h.event(button(to, false));
+            h.run();
+            window(h)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        let rect = drag(&mut h, Vec2::new(0.0, 5000.0));
         assert!(
-            (rect.top() - (screen.bottom() - TITLE_LEFT_VISIBLE)).abs() < 1.0,
-            "{rect:?} em {screen:?}"
+            near(rect.top(), screen.bottom() - TITLE_LEFT_VISIBLE.y),
+            "{rect:?}"
         );
+        let rect = drag(&mut h, Vec2::new(5000.0, 0.0));
+        assert!(
+            near(rect.left(), screen.right() - TITLE_LEFT_VISIBLE.x),
+            "{rect:?}"
+        );
+        let rect = drag(&mut h, Vec2::new(-10000.0, -10000.0));
+        assert!(near(rect.right(), TITLE_LEFT_VISIBLE.x), "{rect:?}");
+        assert!(near(rect.top(), 0.0), "{rect:?}");
     }
 
     #[test]

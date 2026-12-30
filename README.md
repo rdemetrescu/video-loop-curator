@@ -270,8 +270,8 @@ Para passar os slides com um passador sem fio, use **PageDown** e **PageUp**
 vídeos.
 
 Para ver uma letra grande sem a janela na frente, arraste a janela pelo
-título para baixo: ela desce até sobrar na tela só o título, por onde você a
-traz de volta. Vale também para as janelas de texto, de filtros e de
+título para baixo ou para um dos lados: ela sai da tela até sobrar só um
+pedaço do título, por onde você a traz de volta. Vale também para as janelas de texto, de filtros e de
 configurações.
 
 ![Janela de fonte (t f) aberta sobre o vídeo: lista das fontes instaladas, peso, efeito e tamanho, com a letra ao fundo](docs/screenshots/fonte.jpg)

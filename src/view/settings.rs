@@ -64,7 +64,7 @@ pub fn draw_settings_panel(
 ) -> Option<SettingsEvent> {
     let mut new = settings.clone();
     let mut analyze = None;
-    draggable_down(
+    draggable_off_screen(
         egui::Window::new("Configurações")
             .open(open)
             .collapsible(false)
