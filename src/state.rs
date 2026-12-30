@@ -2,7 +2,7 @@
 //! A camada de UI (egui) só lê este estado e envia [`Action`]s. O disco (a
 //! lista de vídeos, as marcações e o estilo) fica atrás de um [`Store`].
 
-use crate::colors::{self, Analysis, VideoColors};
+use crate::analysis::{self, Analysis, LoopCut, VideoAnalysis};
 use crate::curation::{Curation, Mark, Status};
 use crate::filters::cycle;
 use crate::store::Store;
@@ -507,8 +507,12 @@ impl AppState {
     }
 
     /// Cores do vídeo atual, se analisadas.
-    pub fn current_colors(&self) -> Option<&VideoColors> {
-        let name = self.current_name()?;
+    pub fn current_colors(&self) -> Option<&VideoAnalysis> {
+        self.video_analysis(self.current_name()?)
+    }
+
+    /// A análise do vídeo `name`, se já analisado.
+    fn video_analysis(&self, name: &str) -> Option<&VideoAnalysis> {
         self.analysis.as_ref()?.videos.get(name)
     }
 
@@ -516,27 +520,22 @@ impl AppState {
         self.analysis.as_ref()?.family(self.videos.get(i)?)
     }
 
-    /// Razão da emenda do vídeo `name` (ver `loopcut.rs`), se passa do
-    /// limite. Os contadores ficam de fora: o corte na volta é do jeito deles.
-    pub fn loop_cut(&self, name: &str) -> Option<f32> {
-        if self.curation.mark_ref(name).has_tag(TAG_CONTADOR) {
-            return None;
+    /// A volta do loop do vídeo `name`. Os contadores ficam sem corte: o
+    /// corte na volta é do jeito deles.
+    pub fn loop_cut(&self, name: &str) -> LoopCut {
+        let measured = LoopCut::of(self.video_analysis(name).and_then(|v| v.emenda));
+        match measured {
+            LoopCut::Cut(_) if self.curation.mark_ref(name).has_tag(TAG_CONTADOR) => {
+                LoopCut::Smooth
+            }
+            other => other,
         }
-        let ratio = self.analysis.as_ref()?.videos.get(name)?.emenda?;
-        crate::loopcut::is_cut(ratio).then_some(ratio)
     }
 
     /// Se o vídeo `name` tem som que se ouve, pela análise (`None`: ainda não
     /// medido). Uma trilha de som muda não conta.
     pub fn sound(&self, name: &str) -> Option<bool> {
-        self.analysis.as_ref()?.videos.get(name)?.som
-    }
-
-    /// O vídeo `i` tem corte no loop (`None`: emenda ainda não medida).
-    fn has_loop_cut(&self, i: usize) -> Option<bool> {
-        let name = self.videos.get(i)?;
-        self.analysis.as_ref()?.videos.get(name)?.emenda?;
-        Some(self.loop_cut(name).is_some())
+        self.video_analysis(name)?.som
     }
 
     /// O vídeo `i` passa por todos os filtros.
@@ -636,7 +635,11 @@ impl AppState {
             .is_none_or(|n| fold(&self.videos[i]).contains(&fold(n)))
             && f.rating.passes(mark)
             && f.kind.passes(mark)
-            && (f.loop_ == LoopFilter::All || f.loop_.passes(self.has_loop_cut(i)))
+            && (f.loop_ == LoopFilter::All
+                || self
+                    .videos
+                    .get(i)
+                    .is_some_and(|n| f.loop_.passes(self.loop_cut(n))))
             && f.color.is_none_or(|c| self.family_of(i) == Some(c))
     }
 
@@ -661,7 +664,7 @@ impl AppState {
 
     /// Grupos de cor dos vídeos da pasta, do maior para o menor.
     pub fn color_groups(&self) -> Vec<(String, usize)> {
-        colors::group_counts((0..self.videos.len()).filter_map(|i| self.family_of(i)))
+        analysis::group_counts((0..self.videos.len()).filter_map(|i| self.family_of(i)))
     }
 
     /// Opções de cor da janela de filtros: todas (None) e depois os grupos, do maior
@@ -1071,8 +1074,8 @@ mod tests {
 
     #[test]
     fn filtro_de_emenda_e_contadores() {
-        use crate::colors::{Analysis, VideoColors};
-        let measured = |emenda: Option<f32>| VideoColors {
+        use crate::analysis::{Analysis, VideoAnalysis};
+        let measured = |emenda: Option<f32>| VideoAnalysis {
             familia: "Azul".into(),
             brilho: 0.1,
             saturacao: 0.05,
@@ -1087,8 +1090,9 @@ mod tests {
         analysis.videos.insert("c.webm".into(), measured(None)); // arquivo antigo
         let mut s = abc().with_analysis(Some(analysis));
         assert_eq!(s.unanalyzed_count(), 1);
-        assert_eq!(s.loop_cut("b.mov"), Some(15.0));
-        assert_eq!(s.loop_cut("a.mp4"), None);
+        assert_eq!(s.loop_cut("b.mov"), LoopCut::Cut(15.0));
+        assert_eq!(s.loop_cut("a.mp4"), LoopCut::Smooth);
+        assert_eq!(s.loop_cut("c.webm"), LoopCut::Unmeasured);
         assert_eq!(s.count_with_loop(LoopFilter::Cut), 1);
         assert_eq!(s.count_with_loop(LoopFilter::Smooth), 1);
 
@@ -1098,7 +1102,7 @@ mod tests {
 
         // Contador: o corte na volta é esperado
         s.apply(Action::ToggleTagNamed(TAG_CONTADOR));
-        assert_eq!(s.loop_cut("b.mov"), None);
+        assert_eq!(s.loop_cut("b.mov"), LoopCut::Smooth);
         assert_eq!(s.count_with_loop(LoopFilter::Cut), 0);
         assert_eq!(s.count_with_loop(LoopFilter::Smooth), 2);
 
@@ -1108,8 +1112,8 @@ mod tests {
 
     #[test]
     fn filtro_de_cor_limita_a_navegacao() {
-        use crate::colors::{Analysis, VideoColors};
-        let color = |f: &str| VideoColors {
+        use crate::analysis::{Analysis, VideoAnalysis};
+        let color = |f: &str| VideoAnalysis {
             familia: f.into(),
             brilho: 0.1,
             saturacao: 0.05,

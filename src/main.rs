@@ -2,9 +2,9 @@
 // cliques); quem roda pelo terminal com opções reaproveita o console de lá.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod analysis;
 mod app;
 mod aspect;
-mod colors;
 mod compress;
 mod config;
 mod curation;
@@ -15,7 +15,6 @@ mod folder;
 mod fonts;
 mod gallery;
 mod jobs;
-mod loopcut;
 mod monitors;
 mod player;
 mod reveal;
@@ -62,7 +61,7 @@ Opções:
               Mostra a versão do app
   -h, --help  Mostra esta ajuda",
         f = curation::CURATION_FILE,
-        a = colors::ANALYSIS_FILE,
+        a = analysis::ANALYSIS_FILE,
     );
 }
 
@@ -159,7 +158,7 @@ fn main() {
     }
     if analyze {
         let videos = curation::list_video_names(&video_dir);
-        process::exit(colors::run_analysis(&video_dir, &videos));
+        process::exit(analysis::run_analysis(&video_dir, &videos));
     }
 
     folder::remember(&video_dir);
@@ -170,7 +169,7 @@ fn main() {
     );
 
     diag::step("marcações lidas");
-    let analysis = colors::Analysis::load(&video_dir);
+    let analysis = analysis::Analysis::load(&video_dir);
     diag::step("análise lida");
     let state = state::AppState::new(std::sync::Arc::new(store::Disk), video_dir, curation)
         .with_style(style::load())

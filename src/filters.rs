@@ -1,7 +1,9 @@
 //! Filtros da lista de vídeos: avaliação (a) e tipo (t), pelas marcações, e
 //! emenda do loop (l), pela análise. O filtro de cor fica com a análise
-//! (`colors.rs`). Todos se combinam (E): um vídeo aparece se passa em todos.
+//! (`analysis::colors`). Todos se combinam (E): um vídeo aparece se passa em
+//! todos.
 
+use crate::analysis::LoopCut;
 use crate::curation::{Mark, Status, TAG_CONTADOR};
 
 /// Filtro pela avaliação (favoritado ou marcado para excluir).
@@ -97,12 +99,13 @@ impl LoopFilter {
         }
     }
 
-    /// `cut`: o vídeo tem corte no loop (`None`: ainda não medido).
-    pub fn passes(self, cut: Option<bool>) -> bool {
+    /// Um vídeo com esta volta do loop passa pelo filtro (sem medida, só
+    /// em "Todos").
+    pub fn passes(self, cut: LoopCut) -> bool {
         match self {
             LoopFilter::All => true,
-            LoopFilter::Cut => cut == Some(true),
-            LoopFilter::Smooth => cut == Some(false),
+            LoopFilter::Cut => cut.is_cut(),
+            LoopFilter::Smooth => cut == LoopCut::Smooth,
         }
     }
 }

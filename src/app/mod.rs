@@ -743,7 +743,7 @@ impl Core {
         &mut self,
         ctx: &egui::Context,
         here: bool,
-        result: crate::colors::AnalysisResult,
+        result: crate::analysis::AnalysisResult,
     ) {
         match result {
             Ok(_) if !here => {}
@@ -754,7 +754,7 @@ impl Core {
                     .state
                     .video_names()
                     .iter()
-                    .filter(|n| self.state.loop_cut(n).is_some())
+                    .filter(|n| self.state.loop_cut(n).is_cut())
                     .count();
                 let mut msg = format!("Vídeos analisados: {} grupos de cor", groups);
                 if cuts > 0 {
@@ -1142,7 +1142,7 @@ impl Core {
                 return;
             }
         };
-        let analysis = crate::colors::Analysis::load(&dir);
+        let analysis = crate::analysis::Analysis::load(&dir);
         self.forget_folder_reads();
         self.state.change_folder(dir.clone(), curation, analysis);
         self.loaded = None;
@@ -1395,7 +1395,7 @@ impl Core {
         let loop_cut = self
             .state
             .current_name()
-            .and_then(|n| self.state.loop_cut(n));
+            .and_then(|n| self.state.loop_cut(n).ratio());
         let audio = self.state.current_name().and_then(|n| self.state.sound(n));
         let player = self.player.as_ref().filter(|_| !in_gallery);
         let probe = match player {
@@ -1435,7 +1435,7 @@ impl Core {
                     VideoInfo::measured(p, Some(bytes), self.settings.alerta_bitrate).heavy()
                 }),
                 audio: self.state.sound(&name) == Some(true),
-                loop_cut: self.state.loop_cut(&name).is_some(),
+                loop_cut: self.state.loop_cut(&name).is_cut(),
                 texture: g.texture(&name),
                 pending: !g.is_ready(&name) && generating.is_some(),
                 name,

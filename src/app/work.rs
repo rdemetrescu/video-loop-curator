@@ -4,7 +4,7 @@
 //! meio; [`Work::poll`] entrega o que terminou como um [`Done`], já dizendo
 //! se foi na pasta aberta agora.
 
-use crate::colors::{AnalysisJob, AnalysisResult};
+use crate::analysis::{AnalysisJob, AnalysisResult};
 use crate::compress::{CompressJob, Kind};
 use crate::curation::PurgePlan;
 use crate::jobs::{Failures, Job};

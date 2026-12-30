@@ -138,7 +138,7 @@ pub(super) fn shortcuts(ui: &mut egui::Ui, has_videos: bool) {
 
 /// Paleta do vídeo: uma faixa com as cores principais, cada uma com largura
 /// proporcional à presença dela no vídeo. Passando o mouse, mostra a família.
-pub(super) fn draw_palette(ui: &mut egui::Ui, colors: &crate::colors::VideoColors) {
+pub(super) fn draw_palette(ui: &mut egui::Ui, colors: &crate::analysis::VideoAnalysis) {
     let size = Vec2::new(90.0, 16.0);
     wrap_before(ui, size.x);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
