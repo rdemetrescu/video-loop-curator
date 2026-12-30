@@ -19,6 +19,10 @@ página de [Releases](https://github.com/rdemetrescu/video-loop-curator/releases
 
 ### Correções
 
+- Cor apagada mas uniforme (um mar ou uma seda em ciano acinzentado) não
+  fica mais em "Sem cor": fica com a cor dela. Os cinzas com tons leves para
+  vários lados continuam em "Sem cor". Vale para os vídeos já analisados com
+  "Analisar tudo de novo", nas configurações.
 - Ctrl+V cola na busca pelo nome (/) e no intervalo dos slides (t i); na
   busca, sem as quebras de linha de um nome copiado (antes, não colava).
 - Apagar os excluídos (Shift+X) não trava mais a tela enquanto os vídeos vão

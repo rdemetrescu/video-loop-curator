@@ -36,6 +36,14 @@ const STRONG_CHROMA: f32 = 0.06;
 /// amarelado não é amarelo. (Nos vídeos medidos, os que têm cor, mesmo
 /// pouca, passam de 0,8%; os cinzas tingidos ficam em 0–0,1%.)
 const NEUTRAL_STRONG_SHARE: f32 = 0.005;
+/// Mas uma cor apagada e uniforme é cor (um mar ou uma seda em ciano
+/// acinzentado): sem cor forte, o vídeo fica com a família se as partes
+/// coloridas puxam todas para o mesmo lado (concentração, de 0 a 1, ao menos
+/// `COHERENT_MIN_CONCENTRATION`) e cobrem ao menos `COHERENT_MIN_SHARE` da
+/// imagem. (Nos vídeos medidos, as cores apagadas que o olho vê ficam em
+/// 0,96–1; os cinzas tingidos, com tons para vários lados, em 0,70–0,79.)
+const COHERENT_MIN_CONCENTRATION: f32 = 0.9;
+const COHERENT_MIN_SHARE: f32 = 0.05;
 /// Sem uma família com mais que esta fração das cores, e com as cores
 /// juntas num lado do círculo (concentração ao menos `MIX_MIN_CONCENTRATION`,
 /// de 0 a 1), a família vem do matiz médio: azul com rosa é roxo.
@@ -141,7 +149,12 @@ fn analyze_pixels(pixels: &[[u8; 3]], bytes: u64) -> VideoAnalysis {
         }
     }
     let top = mass.iter().max_by(|a, b| a.1.total_cmp(b.1));
-    let family = if mean_chroma < NEUTRAL_MEAN_CHROMA || strong < NEUTRAL_STRONG_SHARE {
+    // O quanto as cores puxam para o mesmo matiz (1: todas iguais)
+    let concentration = (sum_a * sum_a + sum_b * sum_b).sqrt() / total.max(1e-6);
+    let coherent = concentration >= COHERENT_MIN_CONCENTRATION
+        && chromas.len() as f32 / n >= COHERENT_MIN_SHARE;
+    let neutral = mean_chroma < NEUTRAL_MEAN_CHROMA || (strong < NEUTRAL_STRONG_SHARE && !coherent);
+    let family = if neutral {
         NEUTRAL
     } else {
         match top {
@@ -149,7 +162,6 @@ fn analyze_pixels(pixels: &[[u8; 3]], bytes: u64) -> VideoAnalysis {
             Some((f, m)) => {
                 // Famílias vizinhas quase empatadas (o céu do entardecer:
                 // azul, rosa e roxo): vale a mistura delas
-                let concentration = (sum_a * sum_a + sum_b * sum_b).sqrt() / total.max(1e-6);
                 if *m / total.max(1e-6) <= MIX_MAX_TOP_SHARE
                     && concentration >= MIX_MIN_CONCENTRATION
                 {
@@ -385,13 +397,24 @@ mod tests {
 
     #[test]
     fn cinza_levemente_tingido_e_sem_cor() {
-        // Céu cinza com um leve tom amarelado (como crucifixion_clouds): os
-        // pixels passam do mínimo para contar como coloridos, mas nenhum tem
-        // cor forte
-        let mut px = vec![[77u8, 70, 78]; 500];
+        // Céu cinza com leves tons amarelados e lilases (como
+        // crucifixion_clouds): os pixels passam do mínimo para contar como
+        // coloridos, mas nenhum tem cor forte, e os tons puxam para lados
+        // diferentes
+        let mut px = vec![[77u8, 70, 78]; 200];
         px.extend(vec![[220u8, 212, 185]; 500]);
+        px.extend(vec![[175u8, 170, 200]; 300]);
         let v = analyze_pixels(&px, 0);
         assert_eq!(v.familia, NEUTRAL);
+        // Ciano apagado e uniforme (como Dark_and_Silky): sem cor forte,
+        // mas tudo puxa para o mesmo lado
+        let mut px = vec![[55u8, 96, 100]; 700];
+        px.extend(vec![[40u8, 45, 45]; 300]);
+        assert_eq!(analyze_pixels(&px, 0).familia, "Ciano");
+        // O mesmo ciano em só 3% da imagem não basta
+        let mut px = vec![[55u8, 96, 100]; 30];
+        px.extend(vec![[40u8, 45, 45]; 970]);
+        assert_eq!(analyze_pixels(&px, 0).familia, NEUTRAL);
         // Pouca cor forte, mas o bastante: 1% de estrelas azuis
         let mut px = vec![[3u8, 3, 8]; 990];
         px.extend(vec![[60u8, 120, 255]; 10]);

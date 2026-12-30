@@ -585,7 +585,8 @@ por exemplo), a análise vale enquanto o app estiver aberto.
 A família de cor vem só das partes coloridas do vídeo. Uma galáxia escura com
 estrelas azuladas fica em "Azul". Em "Sem cor" ficam os vídeos sem cor
 (pretos, cinzas ou brancos), também os cinzas com só um leve tom, como um céu
-nublado meio amarelado. Um laranja apagado e claro (pão, madeira) fica em
+nublado meio amarelado. Já uma cor apagada mas uniforme, que puxa toda para
+o mesmo lado (um mar em ciano acinzentado), fica com a cor dela. Um laranja apagado e claro (pão, madeira) fica em
 "Bege", e cores vizinhas quase empatadas viram a mistura delas: um entardecer
 em azul e rosa fica em "Roxo".
 
