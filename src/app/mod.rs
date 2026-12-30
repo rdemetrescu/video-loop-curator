@@ -22,14 +22,14 @@ use panels::Panels;
 use projection::{projection_id, Projection};
 use session::{Effect, Env, Session};
 use slides::Slides;
-use work::{Copied, Done, Purged, Work};
+use work::Work;
 
 use crate::fonts::LazyCatalog;
 use crate::monitors;
 use crate::player::Player;
 use crate::state::{Action, AppState, DisplayMode};
 use crate::style::FontChoice;
-use crate::video_info::{size_label, VideoInfo};
+use crate::video_info::VideoInfo;
 use crate::view::{self, Scene, Win};
 use eframe::egui;
 use std::path::PathBuf;
@@ -41,10 +41,6 @@ const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Tempo que os avisos rápidos (estilo, tamanho, slide…) ficam na tela.
 const TOAST_DURATION: Duration = Duration::from_millis(1500);
-
-/// Quantos vídeos que a análise não conseguiu ler aparecem nas
-/// configurações (o resto vira "… e mais N").
-const LISTED_FAILURES: usize = 5;
 
 /// Estado do app compartilhado entre a janela principal e as de projeção.
 struct Core {
@@ -69,11 +65,6 @@ struct Core {
     toast_sticky: bool,
     /// Análise, cópias, lixeira e a vigia da pasta, em segundo plano.
     work: Work,
-    /// O último erro da análise dos vídeos.
-    analysis_error: Option<String>,
-    /// Ver se há vídeos sem análise (ao abrir a pasta ou quando a lista
-    /// muda) e, conforme as configurações, analisar ou perguntar.
-    analysis_check: bool,
     /// Janela de escolher pasta aberta (Ctrl+O): a resposta chega por aqui.
     folder_pick: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Shift segurado na janela com o foco (e qual é ela): todas as janelas
@@ -158,6 +149,11 @@ impl Core {
                 Effect::PlaySeam => self.play_seam(ctx),
                 Effect::StopSeam => self.current.stop_seam(),
                 Effect::LoadFontCatalog => self.catalog = Some(LazyCatalog::start(ctx)),
+                Effect::FolderRead => self.gallery.forget(),
+                Effect::ReloadVideo => self.current.reload(),
+                Effect::RestartWatch => self.work.restart_watch(),
+                Effect::RememberFolder(dir) => crate::folder::remember(&dir),
+                Effect::StartAnalysis(from_scratch) => self.start_analysis(from_scratch),
             }
         }
     }
@@ -326,26 +322,9 @@ impl Core {
             return;
         }
         self.session.panels.prompt = false;
-        self.analysis_error = None;
+        self.session.analysis_error = None;
         self.work
             .start_analysis(self.session.state.video_dir(), from_scratch);
-    }
-
-    /// Ao abrir a pasta ou quando a lista de vídeos muda: se há vídeos sem
-    /// análise, analisa ou pergunta, conforme as configurações.
-    fn check_analysis(&mut self) {
-        if !self.analysis_check || self.work.analyzing() {
-            return;
-        }
-        self.analysis_check = false;
-        if self.session.state.unanalyzed_count() == 0 {
-            return;
-        }
-        match self.session.settings.analise_automatica {
-            crate::settings::AutoAnalysis::Sempre => self.start_analysis(false),
-            crate::settings::AutoAnalysis::Perguntar => self.session.panels.prompt = true,
-            crate::settings::AutoAnalysis::Manual => {}
-        }
     }
 
     /// O que terminou em segundo plano (veja [`Work::poll`]).
@@ -357,130 +336,8 @@ impl Core {
             idle,
         );
         for d in done {
-            match d {
-                Done::Analysis { here, result } => self.analysis_done(ctx, here, result),
-                Done::Changed {
-                    names,
-                    added,
-                    removed,
-                } => self.folder_changed(ctx, names, added, removed),
-                Done::Copy(copied) => self.copy_done(ctx, copied),
-                Done::Purge(purged) => self.purge_done(ctx, purged),
-            }
-        }
-    }
-
-    /// Vídeos copiados ou apagados na pasta com o app aberto: atualiza a
-    /// lista (e a galeria) e vê se há o que analisar.
-    fn folder_changed(
-        &mut self,
-        ctx: &egui::Context,
-        names: Vec<String>,
-        added: usize,
-        removed: usize,
-    ) {
-        self.session.state.set_videos(names);
-        self.forget_folder_reads();
-        let mut parts = Vec::new();
-        if added > 0 {
-            parts.push(format!("{added} vídeo(s) novo(s)"));
-        }
-        if removed > 0 {
-            parts.push(format!("{removed} vídeo(s) a menos"));
-        }
-        if !parts.is_empty() {
-            self.toast(ctx, format!("Pasta atualizada: {}", parts.join(", ")));
-        }
-        self.repaint_all(ctx);
-    }
-
-    /// Terminada a análise de cores. Se a pasta foi trocada no meio, a
-    /// análise já está gravada na pasta antiga e é carregada quando ela for
-    /// aberta de novo.
-    fn analysis_done(
-        &mut self,
-        ctx: &egui::Context,
-        here: bool,
-        result: crate::analysis::AnalysisResult,
-    ) {
-        match result {
-            Ok(_) if !here => {}
-            Ok((analysis, failed)) => {
-                self.session.state.set_analysis(analysis);
-                let groups = self.session.state.color_groups().len();
-                let cuts = self
-                    .session
-                    .state
-                    .video_names()
-                    .iter()
-                    .filter(|n| self.session.state.loop_cut(n).is_cut())
-                    .count();
-                let mut msg = format!("Vídeos analisados: {} grupos de cor", groups);
-                if cuts > 0 {
-                    msg += &format!(", {} com corte no loop", cuts);
-                }
-                if !failed.is_empty() {
-                    msg += &format!(" ({} com erro)", failed.len());
-                }
-                self.toast(ctx, msg);
-                // Quais falharam fica nas configurações, aba Análise de vídeos
-                if !failed.is_empty() {
-                    let mut lines: Vec<String> = failed
-                        .iter()
-                        .take(LISTED_FAILURES)
-                        .map(|(name, e)| format!("• {}: {}", name, e))
-                        .collect();
-                    if failed.len() > LISTED_FAILURES {
-                        lines.push(format!("… e mais {}", failed.len() - LISTED_FAILURES));
-                    }
-                    self.analysis_error =
-                        Some(format!("Não deu para analisar:\n{}", lines.join("\n")));
-                }
-            }
-            Err(e) => self.analysis_error = Some(e),
-        }
-        self.repaint_all(ctx);
-    }
-
-    /// Terminada a cópia: ela herda as marcações do original, a pasta é
-    /// recarregada e a cópia passa a ser o vídeo atual, para ser comparada na
-    /// projeção.
-    fn copy_done(&mut self, ctx: &egui::Context, copied: Copied) {
-        let Copied {
-            here,
-            kind,
-            dir,
-            source,
-            output,
-            result,
-        } = copied;
-        let (source, output) = (source.as_str(), output.as_str());
-        if let Err(e) = result {
-            let what = match kind {
-                crate::compress::Kind::Compress => "comprimir",
-                crate::compress::Kind::Mute => "tirar o som de",
-            };
-            self.toast(ctx, format!("Não deu para {what} {source}: {e}"));
-            return;
-        }
-        let size = |name: &str| {
-            std::fs::metadata(dir.join(name))
-                .map(|m| size_label(m.len()))
-                .unwrap_or_default()
-        };
-        let msg = format!("Pronto: {output} ({} → {})", size(source), size(output));
-        // Pasta trocada no meio: a cópia fica lá, sem as marcações
-        if !here {
-            self.toast(ctx, msg);
-            return;
-        }
-        let saved = self.session.state.copy_mark(source, output);
-        // A cópia pode estar escondida pelo filtro de cor (ainda sem
-        // análise): aí fica no original
-        self.reload_folder(ctx, &[output, source]);
-        match saved {
-            Ok(()) => self.toast(ctx, msg),
-            Err(e) => self.toast(ctx, format!("{msg}; marcações não copiadas: {e}")),
+            let effects = self.session.done(d);
+            self.apply(ctx, effects);
         }
     }
 
@@ -498,62 +355,6 @@ impl Core {
         let current = self.session.state.current_name().map(str::to_string);
         self.work
             .start_purge(self.session.state.video_dir(), plan, current);
-    }
-
-    /// Os excluídos foram para a lixeira: tira as marcações deles e
-    /// recarrega a pasta no mesmo vídeo.
-    fn purge_done(&mut self, ctx: &egui::Context, purged: Purged) {
-        let Purged {
-            here,
-            dir,
-            plan,
-            current,
-            failures,
-        } = purged;
-        // Aqui, e não na thread: as marcações feitas enquanto ela rodava
-        // também valem
-        let forgotten = self.session.state.forget_marks(&dir, &plan.gone(&failures));
-        let msg = match (forgotten, failures.first()) {
-            (Err(e), _) => e,
-            (Ok(()), None) => format!("{} vídeo(s) foram para a lixeira", plan.to_delete.len()),
-            (Ok(()), Some((name, e))) => format!(
-                "{} vídeo(s) foram para a lixeira; {} falharam (ex.: {}: {})",
-                plan.to_delete.len() - failures.len(),
-                failures.len(),
-                name,
-                e
-            ),
-        };
-        // O vídeo foi parado: abre de novo, mesmo se a pasta não recarregar
-        self.current.reload();
-        // Pasta trocada no meio: ela é recarregada quando for aberta de novo
-        if here {
-            let current: Vec<&str> = current.iter().map(String::as_str).collect();
-            self.reload_folder(ctx, &current);
-        }
-        self.toast(ctx, msg);
-    }
-
-    /// Lê de novo a pasta aberta (depois de gravar ou apagar vídeos), com os
-    /// mesmos filtros, no primeiro de `prefer` que passar por eles (ver
-    /// [`AppState::reopen`]).
-    fn reload_folder(&mut self, ctx: &egui::Context, prefer: &[&str]) {
-        if let Err(e) = self.session.state.reopen(prefer) {
-            self.toast(ctx, e);
-            return;
-        }
-        self.forget_folder_reads();
-        self.current.reload();
-        self.session.panels.prompt = false;
-    }
-
-    /// A pasta foi lida de novo (outra, a mesma depois de gravar ou apagar,
-    /// ou mudada por fora): esquece o que foi lido dela para a galeria e para
-    /// a janela de apagar, e vê se há o que analisar.
-    fn forget_folder_reads(&mut self) {
-        self.gallery.forget();
-        self.session.panels.purge_plan = None;
-        self.analysis_check = true;
     }
 
     /// Desenha as janelas abertas e devolve as ações clicadas nelas.
@@ -671,7 +472,7 @@ impl Core {
                 running: self.work.analysis_progress(),
                 pending: self.session.state.unanalyzed_count(),
                 total: self.session.state.video_names().len(),
-                error: self.analysis_error.as_deref(),
+                error: self.session.analysis_error.as_deref(),
             };
             let event = view::draw_settings_panel(
                 ctx,
@@ -729,27 +530,12 @@ impl Core {
         match rx.try_recv() {
             Ok(Some(dir)) => {
                 self.folder_pick = None;
-                self.open_folder(ctx, dir);
+                let effects = self.session.open_folder(dir);
+                self.apply(ctx, effects);
             }
             Ok(None) | Err(mpsc::TryRecvError::Disconnected) => self.folder_pick = None,
             Err(mpsc::TryRecvError::Empty) => {}
         }
-    }
-
-    /// Troca a pasta dos vídeos (ver [`AppState::open_folder`]).
-    fn open_folder(&mut self, ctx: &egui::Context, dir: PathBuf) {
-        if let Err(e) = self.session.state.open_folder(dir.clone()) {
-            self.toast(ctx, e);
-            return;
-        }
-        self.forget_folder_reads();
-        self.current.reload();
-        self.work.restart_watch();
-        self.session.panels.prompt = false;
-        crate::folder::remember(&dir);
-        let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
-        let (_, total) = self.session.state.position();
-        self.toast(ctx, format!("Pasta: {} ({} vídeos)", name, total));
     }
 
     /// Carrega no egui a fonte da letra quando ela muda.
@@ -988,7 +774,10 @@ impl Core {
                 self.repaint_all(ctx);
             }
         }
-        self.check_analysis();
+        let analyzing = self.work.analyzing();
+        if let Some(effect) = self.session.check_analysis(analyzing) {
+            self.apply(ctx, vec![effect]);
+        }
         self.sync_fonts(ctx);
         if let Some(player) = self.player.as_mut() {
             self.current.poll_seam(player, Instant::now());
@@ -1123,6 +912,8 @@ impl CuratorApp {
                     refits: Default::default(),
                 },
                 simulated_exact: false,
+                analysis_check: true,
+                analysis_error: None,
             },
             player,
             player_error,
@@ -1141,8 +932,6 @@ impl CuratorApp {
                 },
                 |p| trash::delete(p).map_err(|e| e.to_string()),
             ),
-            analysis_error: None,
-            analysis_check: true,
             folder_pick: None,
             peek: None,
             always_peek: std::env::var("VIDEO_CURATOR_PEEK").is_ok_and(|v| v == "1"),

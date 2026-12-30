@@ -40,10 +40,11 @@ pub struct Copied {
     /// Na pasta aberta agora.
     pub here: bool,
     pub kind: Kind,
-    pub dir: PathBuf,
     /// O vídeo original e o nome da cópia.
     pub source: String,
     pub output: String,
+    /// O tamanho do original e o da cópia, em bytes (se deu para ler).
+    pub sizes: (Option<u64>, Option<u64>),
     pub result: Result<(), String>,
 }
 
@@ -188,10 +189,11 @@ impl Work {
         }
         if let Some(result) = self.copy.as_ref().and_then(CompressJob::take_result) {
             let job = self.copy.take().unwrap();
+            let size = |name: &str| std::fs::metadata(job.dir.join(name)).ok().map(|m| m.len());
             done.push(Done::Copy(Copied {
+                sizes: (size(&job.source), size(&job.output)),
                 here: job.dir == dir,
                 kind: job.kind,
-                dir: job.dir.clone(),
                 source: job.source.clone(),
                 output: job.output.clone(),
                 result,

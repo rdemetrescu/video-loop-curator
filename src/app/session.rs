@@ -1,18 +1,20 @@
 //! O que cada ação faz, sem egui: as teclas e os botões chegam como
-//! [`Action`]s e saem como mudanças no estado e uma lista de [`Effect`]s,
-//! que o `Core` aplica (avisos, redesenhar, gravar as configurações, abrir o
-//! gerenciador de arquivos, começar uma cópia...). O que só o `Core` sabe (o
-//! modo emenda, a lixeira rodando, o seletor de pasta aberto) chega num
-//! [`Env`].
+//! [`Action`]s, e o que terminou em segundo plano como um [`Done`]; os dois
+//! saem como mudanças no estado e uma lista de [`Effect`]s, que o `Core`
+//! aplica (avisos, redesenhar, gravar as configurações, abrir o gerenciador
+//! de arquivos, começar uma cópia...). O que só o `Core` sabe (o modo emenda,
+//! a cópia em andamento, o seletor de pasta aberto) chega num [`Env`].
 
 use super::panels::Panels;
 use super::projection::Projection;
 use super::slides::{Slides, SLIDE_INTERVAL};
+use super::work::{Copied, Done, Purged};
+use crate::analysis::AnalysisResult;
 use crate::compress::Kind;
 use crate::curation::PurgePlan;
 use crate::settings::Settings;
 use crate::state::{Action, AppState};
-use crate::video_info::fmt_number;
+use crate::video_info::{fmt_number, size_label};
 use crate::view::{self, Win};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -21,6 +23,10 @@ use std::time::Instant;
 /// dos slides ("600" ou "2,5").
 const SEARCH_MAX_CHARS: usize = 60;
 const INTERVAL_MAX_CHARS: usize = 5;
+
+/// Quantos vídeos que a análise não conseguiu ler aparecem nas
+/// configurações (o resto vira "… e mais N").
+const LISTED_FAILURES: usize = 5;
 
 /// O estado do app que as ações mudam.
 pub(super) struct Session {
@@ -33,6 +39,11 @@ pub(super) struct Session {
     /// Na projeção com a tela simulada: ela no tamanho real, em pixels (r),
     /// em vez de na mesma proporção, o maior possível.
     pub(super) simulated_exact: bool,
+    /// Ver se há vídeos sem análise (ao abrir a pasta ou quando a lista
+    /// muda) e, conforme as configurações, analisar ou perguntar.
+    pub(super) analysis_check: bool,
+    /// O último erro da análise dos vídeos (nas configurações).
+    pub(super) analysis_error: Option<String>,
 }
 
 /// O que o `Core` sabe e a sessão precisa para decidir.
@@ -78,6 +89,16 @@ pub(super) enum Effect {
     StopSeam,
     /// Procurar as fontes do sistema (a janela de fonte abriu).
     LoadFontCatalog,
+    /// A pasta foi lida de novo: refazer o que foi lido dela (a galeria).
+    FolderRead,
+    /// Abrir de novo o vídeo atual no mpv.
+    ReloadVideo,
+    /// Vigiar a pasta aberta (ela foi trocada).
+    RestartWatch,
+    /// Lembrar a pasta para a próxima vez que o app abrir.
+    RememberFolder(PathBuf),
+    /// Analisar os vídeos da pasta (todos de novo, com `true`).
+    StartAnalysis(bool),
 }
 
 impl Session {
@@ -379,6 +400,215 @@ impl Session {
         out
     }
 
+    /// Troca a pasta dos vídeos (ver [`AppState::open_folder`]).
+    pub(super) fn open_folder(&mut self, dir: PathBuf) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if let Err(e) = self.state.open_folder(dir.clone()) {
+            out.push(Effect::Toast(e));
+            return out;
+        }
+        self.folder_read(&mut out);
+        out.push(Effect::RestartWatch);
+        let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+        let (_, total) = self.state.position();
+        out.push(Effect::Toast(format!("Pasta: {} ({} vídeos)", name, total)));
+        out.push(Effect::RememberFolder(dir));
+        out
+    }
+
+    /// Lê de novo a pasta aberta (depois de gravar ou apagar vídeos), com os
+    /// mesmos filtros, no primeiro de `prefer` que passar por eles (ver
+    /// [`AppState::reopen`]).
+    fn reload_folder(&mut self, prefer: &[&str], out: &mut Vec<Effect>) {
+        match self.state.reopen(prefer) {
+            Ok(()) => self.folder_read(out),
+            Err(e) => out.push(Effect::Toast(e)),
+        }
+    }
+
+    /// A pasta foi lida de novo (outra, ou a mesma depois de gravar ou
+    /// apagar): o vídeo abre de novo, a janela de apagar e a galeria refazem
+    /// o que leram dela, e vê se há o que analisar.
+    fn folder_read(&mut self, out: &mut Vec<Effect>) {
+        self.panels.purge_plan = None;
+        self.panels.prompt = false;
+        self.analysis_check = true;
+        out.push(Effect::FolderRead);
+        out.push(Effect::ReloadVideo);
+    }
+
+    /// Ao abrir a pasta ou quando a lista de vídeos muda: se há vídeos sem
+    /// análise, analisa ou pergunta, conforme as configurações. `analyzing`:
+    /// uma análise já está rodando (a checagem espera ela terminar).
+    pub(super) fn check_analysis(&mut self, analyzing: bool) -> Option<Effect> {
+        if !self.analysis_check || analyzing {
+            return None;
+        }
+        self.analysis_check = false;
+        if self.state.unanalyzed_count() == 0 {
+            return None;
+        }
+        match self.settings.analise_automatica {
+            crate::settings::AutoAnalysis::Sempre => return Some(Effect::StartAnalysis(false)),
+            crate::settings::AutoAnalysis::Perguntar => self.panels.prompt = true,
+            crate::settings::AutoAnalysis::Manual => {}
+        }
+        None
+    }
+
+    /// O que terminou em segundo plano (veja `Work::poll`).
+    pub(super) fn done(&mut self, done: Done) -> Vec<Effect> {
+        let mut out = Vec::new();
+        match done {
+            Done::Analysis { here, result } => self.analysis_done(here, result, &mut out),
+            Done::Changed {
+                names,
+                added,
+                removed,
+            } => {
+                // Vídeos copiados ou apagados por fora: a lista nova (e a
+                // galeria), e se há o que analisar
+                self.state.set_videos(names);
+                self.panels.purge_plan = None;
+                self.analysis_check = true;
+                out.push(Effect::FolderRead);
+                let mut parts = Vec::new();
+                if added > 0 {
+                    parts.push(format!("{added} vídeo(s) novo(s)"));
+                }
+                if removed > 0 {
+                    parts.push(format!("{removed} vídeo(s) a menos"));
+                }
+                if !parts.is_empty() {
+                    out.push(Effect::Toast(format!(
+                        "Pasta atualizada: {}",
+                        parts.join(", ")
+                    )));
+                }
+                out.push(Effect::RepaintAll);
+            }
+            Done::Copy(copied) => self.copy_done(copied, &mut out),
+            Done::Purge(purged) => self.purge_done(purged, &mut out),
+        }
+        out
+    }
+
+    /// Terminada a análise de cores. Se a pasta foi trocada no meio, a
+    /// análise já está gravada na pasta antiga e é carregada quando ela for
+    /// aberta de novo.
+    fn analysis_done(&mut self, here: bool, result: AnalysisResult, out: &mut Vec<Effect>) {
+        match result {
+            Ok(_) if !here => {}
+            Ok((analysis, failed)) => {
+                self.state.set_analysis(analysis);
+                let groups = self.state.color_groups().len();
+                let cuts = self
+                    .state
+                    .video_names()
+                    .iter()
+                    .filter(|n| self.state.loop_cut(n).is_cut())
+                    .count();
+                let mut msg = format!("Vídeos analisados: {} grupos de cor", groups);
+                if cuts > 0 {
+                    msg += &format!(", {} com corte no loop", cuts);
+                }
+                if !failed.is_empty() {
+                    msg += &format!(" ({} com erro)", failed.len());
+                }
+                out.push(Effect::Toast(msg));
+                // Quais falharam fica nas configurações, aba Análise de vídeos
+                if !failed.is_empty() {
+                    let mut lines: Vec<String> = failed
+                        .iter()
+                        .take(LISTED_FAILURES)
+                        .map(|(name, e)| format!("• {}: {}", name, e))
+                        .collect();
+                    if failed.len() > LISTED_FAILURES {
+                        lines.push(format!("… e mais {}", failed.len() - LISTED_FAILURES));
+                    }
+                    self.analysis_error =
+                        Some(format!("Não deu para analisar:\n{}", lines.join("\n")));
+                }
+            }
+            Err(e) => self.analysis_error = Some(e),
+        }
+        out.push(Effect::RepaintAll);
+    }
+
+    /// Terminada a cópia: ela herda as marcações do original, a pasta é
+    /// recarregada e a cópia passa a ser o vídeo atual, para ser comparada na
+    /// projeção.
+    fn copy_done(&mut self, copied: Copied, out: &mut Vec<Effect>) {
+        let Copied {
+            here,
+            kind,
+            source,
+            output,
+            sizes,
+            result,
+        } = copied;
+        if let Err(e) = result {
+            let what = match kind {
+                Kind::Compress => "comprimir",
+                Kind::Mute => "tirar o som de",
+            };
+            out.push(Effect::Toast(format!("Não deu para {what} {source}: {e}")));
+            return;
+        }
+        let size = |bytes: Option<u64>| bytes.map(size_label).unwrap_or_default();
+        let msg = format!("Pronto: {output} ({} → {})", size(sizes.0), size(sizes.1));
+        // Pasta trocada no meio: a cópia fica lá, sem as marcações
+        if !here {
+            out.push(Effect::Toast(msg));
+            return;
+        }
+        let saved = self.state.copy_mark(&source, &output);
+        // A cópia pode estar escondida pelo filtro de cor (ainda sem
+        // análise): aí fica no original
+        self.reload_folder(&[&output, &source], out);
+        out.push(Effect::Toast(match saved {
+            Ok(()) => msg,
+            Err(e) => format!("{msg}; marcações não copiadas: {e}"),
+        }));
+    }
+
+    /// Os excluídos foram para a lixeira: tira as marcações deles e
+    /// recarrega a pasta no mesmo vídeo.
+    fn purge_done(&mut self, purged: Purged, out: &mut Vec<Effect>) {
+        let Purged {
+            here,
+            dir,
+            plan,
+            current,
+            failures,
+        } = purged;
+        // Aqui, e não na thread: as marcações feitas enquanto ela rodava
+        // também valem
+        let forgotten = self.state.forget_marks(&dir, &plan.gone(&failures));
+        let msg = match (forgotten, failures.first()) {
+            (Err(e), _) => e,
+            (Ok(()), None) => format!("{} vídeo(s) foram para a lixeira", plan.to_delete.len()),
+            (Ok(()), Some((name, e))) => format!(
+                "{} vídeo(s) foram para a lixeira; {} falharam (ex.: {}: {})",
+                plan.to_delete.len() - failures.len(),
+                failures.len(),
+                name,
+                e
+            ),
+        };
+        // Pasta trocada no meio: ela é recarregada quando for aberta de
+        // novo. O vídeo foi parado: abre de novo, mesmo se a pasta não
+        // recarregar
+        if here {
+            let current: Vec<&str> = current.iter().map(String::as_str).collect();
+            self.reload_folder(&current, out);
+        }
+        if !out.contains(&Effect::ReloadVideo) {
+            out.push(Effect::ReloadVideo);
+        }
+        out.push(Effect::Toast(msg));
+    }
+
     /// Abre, troca ou fecha o menu de teclas (aparece em todas as janelas).
     fn set_menu(&mut self, menu: view::Menu, out: &mut Vec<Effect>) {
         self.panels.menu = menu;
@@ -476,6 +706,8 @@ mod tests {
                 refits: Default::default(),
             },
             simulated_exact: false,
+            analysis_check: false,
+            analysis_error: None,
         }
     }
 
@@ -511,7 +743,10 @@ mod tests {
     #[test]
     fn filtro_trocado_avisa_com_o_resumo() {
         let mut s = session(&["a.mp4", "b.mp4"]);
-        let out = s.handle(Action::SetRatingFilter(RatingFilter::Selected), &Env::default());
+        let out = s.handle(
+            Action::SetRatingFilter(RatingFilter::Selected),
+            &Env::default(),
+        );
         assert_eq!(toasts(&out), ["Favoritos: nenhum vídeo"]);
         assert!(out.contains(&Effect::RepaintAll));
     }
@@ -602,5 +837,84 @@ mod tests {
             ..Env::default()
         };
         assert!(s.handle(Action::ChangeFolder, &picking).is_empty());
+    }
+
+    #[test]
+    fn copia_pronta_herda_as_marcacoes_e_vira_o_video_atual() {
+        let mut s = session(&["a.mp4", "a_compressed.mp4", "b.mp4"]);
+        let env = Env::default();
+        s.handle(
+            Action::ToggleStatus(crate::curation::Status::Selecionado),
+            &env,
+        );
+        let copied = Copied {
+            here: true,
+            kind: Kind::Compress,
+            source: "a.mp4".into(),
+            output: "a_compressed.mp4".into(),
+            sizes: (Some(10 << 20), Some(2 << 20)),
+            result: Ok(()),
+        };
+        let out = s.done(Done::Copy(copied));
+        assert_eq!(s.state.current_name(), Some("a_compressed.mp4"));
+        assert!(s.state.current_mark().status.is_some());
+        assert!(out.contains(&Effect::FolderRead) && out.contains(&Effect::ReloadVideo));
+        assert_eq!(toasts(&out), ["Pronto: a_compressed.mp4 (10 MB → 2 MB)"]);
+    }
+
+    #[test]
+    fn lixeira_de_outra_pasta_nao_recarrega_esta() {
+        let mut s = session(&["a.mp4", "b.mp4"]);
+        let purged = Purged {
+            here: false,
+            dir: "outra".into(),
+            plan: PurgePlan {
+                to_delete: vec![("x.mp4".into(), 1), ("y.mp4".into(), 1)],
+                orphans: Vec::new(),
+            },
+            current: None,
+            failures: vec![("y.mp4".into(), "em uso".into())],
+        };
+        let out = s.done(Done::Purge(purged));
+        assert!(!out.contains(&Effect::FolderRead));
+        assert!(out.contains(&Effect::ReloadVideo)); // o vídeo foi parado
+        assert_eq!(
+            toasts(&out),
+            ["1 vídeo(s) foram para a lixeira; 1 falharam (ex.: y.mp4: em uso)"]
+        );
+    }
+
+    #[test]
+    fn analise_com_falhas_vai_para_as_configuracoes() {
+        let mut s = session(&["a.mp4"]);
+        let failed: Vec<(String, String)> = (0..7)
+            .map(|i| (format!("v{i}.mp4"), "ilegível".into()))
+            .collect();
+        let out = s.done(Done::Analysis {
+            here: true,
+            result: Ok((Default::default(), failed)),
+        });
+        assert_eq!(
+            toasts(&out),
+            ["Vídeos analisados: 0 grupos de cor (7 com erro)"]
+        );
+        let error = s.analysis_error.as_deref().unwrap();
+        assert!(error.contains("• v4.mp4") && !error.contains("v5.mp4"));
+        assert!(error.ends_with("… e mais 2"));
+    }
+
+    #[test]
+    fn pasta_mudada_por_fora_avisa_e_pede_a_analise() {
+        let mut s = session(&["a.mp4"]);
+        s.settings.analise_automatica = crate::settings::AutoAnalysis::Sempre;
+        let out = s.done(Done::Changed {
+            names: vec!["a.mp4".into(), "b.mp4".into()],
+            added: 1,
+            removed: 0,
+        });
+        assert_eq!(toasts(&out), ["Pasta atualizada: 1 vídeo(s) novo(s)"]);
+        assert_eq!(s.check_analysis(true), None); // espera a que está rodando
+        assert_eq!(s.check_analysis(false), Some(Effect::StartAnalysis(false)));
+        assert_eq!(s.check_analysis(false), None); // uma vez só
     }
 }
