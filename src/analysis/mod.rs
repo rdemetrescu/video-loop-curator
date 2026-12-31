@@ -100,10 +100,6 @@ impl Analysis {
             }
         }
     }
-
-    pub fn family(&self, video: &str) -> Option<&str> {
-        self.videos.get(video).map(|v| v.familia.as_str())
-    }
 }
 
 /// Duração da imagem: a da trilha de vídeo, que pode ser menor que a do

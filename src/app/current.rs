@@ -269,15 +269,15 @@ impl<P: Playback> Current<P> {
             });
         }
         let bytes = self.file_size.as_ref().and_then(|(_, b)| *b);
-        let name = state.current_name();
+        let video = state.current();
         let probe = match player {
             Some(p) => p.measures(),
             None => gallery_probe.unwrap_or_default(),
         };
         // A tela entra depois, conforme a janela
         let info = VideoInfo {
-            loop_cut: name.and_then(|n| state.loop_cut(n).ratio()),
-            audio: name.and_then(|n| state.sound(n)),
+            loop_cut: video.and_then(|v| v.loop_cut.ratio()),
+            audio: video.and_then(|v| v.sound()),
             ..VideoInfo::measured(probe, bytes, alert)
         };
         let shown = Shown::of(state, info);

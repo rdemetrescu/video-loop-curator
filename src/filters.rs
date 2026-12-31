@@ -4,6 +4,7 @@
 
 use crate::analysis::LoopCut;
 use crate::curation::{Mark, Status, TAG_CONTADOR};
+use crate::state::Video;
 
 /// Os filtros ligados. Um vídeo aparece se passa em todos.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -16,15 +17,6 @@ pub struct FilterSet {
     /// Busca pelo nome: o texto digitado, sem ligar para maiúsculas e
     /// acentos. Nunca vazio (ver [`FilterSet::set_name`]).
     name: Option<String>,
-}
-
-/// O que os filtros olham num vídeo.
-pub struct Video<'a> {
-    pub name: &'a str,
-    pub mark: &'a Mark,
-    pub loop_cut: LoopCut,
-    /// Grupo de cor, se o vídeo já foi analisado.
-    pub family: Option<&'a str>,
 }
 
 impl FilterSet {
@@ -243,6 +235,7 @@ pub fn cycle<T: Copy + PartialEq>(list: &[T], current: T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::Look;
 
     fn mark(status: Option<Status>, tags: &[&str]) -> Mark {
         Mark {
@@ -286,8 +279,10 @@ mod tests {
         let video = |name| Video {
             name,
             mark: &m,
+            look: Look::of(&m, false),
             loop_cut: LoopCut::Smooth,
             family: None,
+            analysis: None,
         };
         assert!(f.passes(&video("Céu Estrelado.mp4")) && !f.passes(&video("mar.mp4")));
     }

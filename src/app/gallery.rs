@@ -111,7 +111,7 @@ impl GalleryRuntime {
             .items
             .into_iter()
             .map(|(_, name)| {
-                let slow = state.look_of(&name).speed < 1.0;
+                let slow = state.video(&name).look.speed < 1.0;
                 (name, slow)
             })
             .collect();
@@ -129,18 +129,21 @@ impl GalleryRuntime {
         let cells = page
             .items
             .into_iter()
-            .map(|(pos, name)| view::GalleryCell {
-                pos,
-                heavy: self
-                    .probe(&name)
-                    .and_then(|(bytes, p)| VideoInfo::measured(p, Some(bytes), alert).heavy()),
-                audio: state.sound(&name) == Some(true),
-                loop_cut: state.loop_cut(&name).is_cut(),
-                texture: g.texture(&name),
-                pending: !g.is_ready(&name) && generating.is_some(),
-                look: state.look_of(&name),
-                mark: state.mark_of(&name),
-                name,
+            .map(|(pos, name)| {
+                let video = state.video(&name);
+                view::GalleryCell {
+                    pos,
+                    heavy: self
+                        .probe(&name)
+                        .and_then(|(bytes, p)| VideoInfo::measured(p, Some(bytes), alert).heavy()),
+                    audio: video.sound() == Some(true),
+                    loop_cut: video.loop_cut.is_cut(),
+                    texture: g.texture(&name),
+                    pending: !g.is_ready(&name) && generating.is_some(),
+                    look: video.look,
+                    mark: video.mark.clone(),
+                    name,
+                }
             })
             .collect();
         Some(view::GalleryView {

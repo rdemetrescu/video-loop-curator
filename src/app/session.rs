@@ -644,7 +644,7 @@ impl Session {
                     .state
                     .video_names()
                     .iter()
-                    .filter(|n| self.state.loop_cut(n).is_cut())
+                    .filter(|n| self.state.video(n).loop_cut.is_cut())
                     .count();
                 let mut msg = format!("Vídeos analisados: {} grupos de cor", groups);
                 if cuts > 0 {
@@ -830,7 +830,7 @@ impl Session {
                 Kind::Mute => "Este vídeo já é uma cópia sem som",
             }
             .to_string()
-        } else if kind == Kind::Mute && self.state.sound(name) == Some(false) {
+        } else if kind == Kind::Mute && self.state.video(name).sound() == Some(false) {
             "Este vídeo não tem som (ou só uma trilha muda)".to_string()
         } else if self.state.has_file(&output) {
             format!("Já existe {}", output)
@@ -1022,7 +1022,7 @@ mod tests {
         };
         let out = s.done(Done::Copy(copied));
         assert_eq!(s.state.current_name(), Some("a_compressed.mp4"));
-        assert!(s.state.current_mark().status.is_some());
+        assert!(s.state.current().unwrap().mark.status.is_some());
         assert!(out.contains(&Effect::FolderRead) && out.contains(&Effect::ReloadVideo));
         assert_eq!(toasts(&out), ["Pronto: a_compressed.mp4 (10 MB → 2 MB)"]);
     }

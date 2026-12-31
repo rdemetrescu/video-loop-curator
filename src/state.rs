@@ -6,7 +6,7 @@
 
 use crate::analysis::{self, Analysis, LoopCut, VideoAnalysis};
 use crate::curation::{Curation, Mark, Status};
-use crate::filters::{FilterSet, Video};
+use crate::filters::FilterSet;
 use crate::store::Store;
 use crate::style::LyricsStyle;
 use std::path::{Path, PathBuf};
@@ -54,7 +54,7 @@ pub struct Look {
 }
 
 impl Look {
-    fn of(mark: &Mark, lyrics_hidden: bool) -> Self {
+    pub(crate) fn of(mark: &Mark, lyrics_hidden: bool) -> Self {
         Look {
             dimmed: mark.has_tag(TAG_ESCURECER),
             lyrics: !lyrics_hidden && !mark.has_tag(TAG_CONTADOR),
@@ -62,6 +62,31 @@ impl Look {
             excluded: mark.status == Some(Status::Excluir),
             speed: if mark.has_tag(TAG_DEVAGAR) { 0.5 } else { 1.0 },
         }
+    }
+}
+
+/// Um vídeo da pasta e o que se sabe dele: as marcações, como aparece, a
+/// volta do loop e a análise. A tela, a galeria e os filtros leem daqui
+/// (ver [`AppState::video`] e [`AppState::current`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Video<'a> {
+    pub name: &'a str,
+    pub mark: &'a Mark,
+    pub look: Look,
+    /// A volta do loop. Os contadores ficam sem corte: o corte na volta é
+    /// do jeito deles.
+    pub loop_cut: LoopCut,
+    /// Grupo de cor, se o vídeo já foi analisado.
+    pub family: Option<&'a str>,
+    /// As cores e as medidas da análise, se já analisado.
+    pub analysis: Option<&'a VideoAnalysis>,
+}
+
+impl Video<'_> {
+    /// Se tem som que se ouve, pela análise (`None`: ainda não medido). Uma
+    /// trilha de som muda não conta.
+    pub fn sound(&self) -> Option<bool> {
+        self.analysis?.som
     }
 }
 
@@ -357,36 +382,27 @@ impl AppState {
         self.analysis.is_some()
     }
 
-    /// Cores do vídeo atual, se analisadas.
-    pub fn current_colors(&self) -> Option<&VideoAnalysis> {
-        self.video_analysis(self.current_name()?)
-    }
-
-    /// A análise do vídeo `name`, se já analisado.
-    fn video_analysis(&self, name: &str) -> Option<&VideoAnalysis> {
-        self.analysis.as_ref()?.videos.get(name)
-    }
-
-    fn family_of(&self, i: usize) -> Option<&str> {
-        self.analysis.as_ref()?.family(self.videos.get(i)?)
-    }
-
-    /// A volta do loop do vídeo `name`. Os contadores ficam sem corte: o
-    /// corte na volta é do jeito deles.
-    pub fn loop_cut(&self, name: &str) -> LoopCut {
-        let measured = LoopCut::of(self.video_analysis(name).and_then(|v| v.emenda));
-        match measured {
-            LoopCut::Cut(_) if self.curation.mark_ref(name).has_tag(TAG_CONTADOR) => {
-                LoopCut::Smooth
-            }
+    /// O vídeo `name` (da pasta ou não: sem marcações nem análise).
+    pub fn video<'a>(&'a self, name: &'a str) -> Video<'a> {
+        let mark = self.curation.mark_ref(name);
+        let analysis = self.analysis.as_ref().and_then(|a| a.videos.get(name));
+        let loop_cut = match LoopCut::of(analysis.and_then(|v| v.emenda)) {
+            LoopCut::Cut(_) if mark.has_tag(TAG_CONTADOR) => LoopCut::Smooth,
             other => other,
+        };
+        Video {
+            name,
+            mark,
+            look: Look::of(mark, self.lyrics_hidden),
+            loop_cut,
+            family: analysis.map(|v| v.familia.as_str()),
+            analysis,
         }
     }
 
-    /// Se o vídeo `name` tem som que se ouve, pela análise (`None`: ainda não
-    /// medido). Uma trilha de som muda não conta.
-    pub fn sound(&self, name: &str) -> Option<bool> {
-        self.video_analysis(name)?.som
+    /// O vídeo atual, se há um (nenhum passa pelos filtros: nenhum).
+    pub fn current(&self) -> Option<Video<'_>> {
+        self.current_name().map(|name| self.video(name))
     }
 
     /// O vídeo `i` passa por todos os filtros.
@@ -422,20 +438,9 @@ impl AppState {
             .count()
     }
 
-    /// O que os filtros olham no vídeo `i`.
-    fn video(&self, i: usize) -> Video<'_> {
-        let name = &self.videos[i];
-        Video {
-            name,
-            mark: self.curation.mark_ref(name),
-            loop_cut: self.loop_cut(name),
-            family: self.family_of(i),
-        }
-    }
-
     /// O vídeo `i` passa pelos filtros `f`.
     fn passes(&self, i: usize, f: &FilterSet) -> bool {
-        f.passes(&self.video(i))
+        f.passes(&self.video(&self.videos[i]))
     }
 
     /// Filtro trocado: vai para o primeiro vídeo que passa. Se nenhum passa,
@@ -453,7 +458,7 @@ impl AppState {
 
     /// Grupos de cor dos vídeos da pasta, do maior para o menor.
     pub fn color_groups(&self) -> Vec<(String, usize)> {
-        analysis::group_counts((0..self.videos.len()).filter_map(|i| self.family_of(i)))
+        analysis::group_counts(self.videos.iter().filter_map(|n| self.video(n).family))
     }
 
     /// Opções de cor da janela de filtros: todas (None) e depois os grupos, do maior
@@ -535,26 +540,14 @@ impl AppState {
         self.current_name().map(|n| self.video_dir.join(n))
     }
 
-    pub fn current_mark(&self) -> Mark {
-        self.current_name()
-            .map(|n| self.curation.mark(n))
-            .unwrap_or_default()
-    }
-
-    /// Como o vídeo `name` aparece, pelas marcações dele (o atual na tela,
-    /// os outros nos quadrinhos da galeria).
-    pub fn look_of(&self, name: &str) -> Look {
-        Look::of(self.curation.mark_ref(name), self.lyrics_hidden)
+    /// A marcação do vídeo atual (sem vídeo atual, nenhuma).
+    fn current_mark(&self) -> Mark {
+        self.current().map(|v| v.mark.clone()).unwrap_or_default()
     }
 
     /// Como o vídeo atual aparece (sem vídeo atual, como um sem marcações).
     pub fn current_look(&self) -> Look {
         Look::of(&self.current_mark(), self.lyrics_hidden)
-    }
-
-    /// Marcação de qualquer vídeo da pasta (para os quadrinhos da galeria).
-    pub fn mark_of(&self, name: &str) -> Mark {
-        self.curation.mark(name)
     }
 
     /// (selecionados, marcados para excluir) entre os vídeos da pasta.
@@ -796,9 +789,9 @@ mod tests {
         analysis.videos.insert("c.webm".into(), measured(None)); // arquivo antigo
         let mut s = analyzed(analysis);
         assert_eq!(s.unanalyzed_count(), 1);
-        assert_eq!(s.loop_cut("b.mov"), LoopCut::Cut(15.0));
-        assert_eq!(s.loop_cut("a.mp4"), LoopCut::Smooth);
-        assert_eq!(s.loop_cut("c.webm"), LoopCut::Unmeasured);
+        assert_eq!(s.video("b.mov").loop_cut, LoopCut::Cut(15.0));
+        assert_eq!(s.video("a.mp4").loop_cut, LoopCut::Smooth);
+        assert_eq!(s.video("c.webm").loop_cut, LoopCut::Unmeasured);
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Cut), 1);
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Smooth), 1);
 
@@ -808,7 +801,7 @@ mod tests {
 
         // Contador: o corte na volta é esperado
         s.toggle_tag_named(TAG_CONTADOR);
-        assert_eq!(s.loop_cut("b.mov"), LoopCut::Smooth);
+        assert_eq!(s.video("b.mov").loop_cut, LoopCut::Smooth);
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Cut), 0);
         assert_eq!(s.count_with(|f| f.loop_ = LoopFilter::Smooth), 2);
 
@@ -958,7 +951,7 @@ mod tests {
         s.toggle_tag(2); // contador
         let look = s.current_look();
         assert!(look.dimmed && !look.lyrics && look.speed == 0.5);
-        assert_eq!(s.look_of("a.mp4"), look);
+        assert_eq!(s.video("a.mp4").look, look);
 
         let saved = store.last_saved().unwrap();
         assert_eq!(
@@ -968,9 +961,9 @@ mod tests {
 
         s.step(1);
         assert!(!s.current_look().dimmed && s.current_look().lyrics);
-        assert!(s.look_of("a.mp4").dimmed); // na galeria, cada um com o seu
+        assert!(s.video("a.mp4").look.dimmed); // na galeria, cada um com o seu
         s.toggle_lyrics();
-        assert!(!s.look_of("b.mov").lyrics);
+        assert!(!s.video("b.mov").look.lyrics);
     }
 
     #[test]

@@ -90,12 +90,13 @@ pub struct Shown {
 impl Shown {
     /// O vídeo atual do `state`.
     pub fn of(state: &AppState, info: VideoInfo) -> Self {
+        let video = state.current();
         Shown {
-            name: state.current_name().map(str::to_string),
+            name: video.map(|v| v.name.to_string()),
             counter: counter_label(state),
-            mark: state.current_mark(),
+            mark: video.map(|v| v.mark.clone()).unwrap_or_default(),
             look: state.current_look(),
-            colors: state.current_colors().cloned(),
+            colors: video.and_then(|v| v.analysis).cloned(),
             info,
         }
     }
