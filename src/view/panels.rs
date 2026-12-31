@@ -1,7 +1,7 @@
 //! Janelas sobre o vídeo: monitores (m), fonte (t f), texto (t e),
 //! filtros (f), apagar os excluídos (Shift+X), a lista de atalhos (?) e a
-//! pergunta da análise (a de configurações fica em `settings`); e o foco do teclado nelas
-//! (o contorno amarelo, o clique que dá o foco, o X fora do Tab).
+//! pergunta da análise (a de configurações fica em `settings`). O jeito de
+//! diálogo de desktop delas vem de [`super::dialog`].
 
 use super::*;
 
@@ -28,11 +28,9 @@ pub fn draw_monitor_panel(
     simulated: SimulatedScreen,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    egui::Window::new("Monitores de projeção")
+    let placement = Placement::Fixed(Align2::RIGHT_TOP, Vec2::new(-20.0, 20.0));
+    dialog::window(ctx, "monitores", "Monitores de projeção", placement)
         .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::RIGHT_TOP, Vec2::new(-20.0, 20.0))
         .show(ctx, |ui| {
             // Cada monitor numa linha só: a janela cresce até caber o texto
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -111,16 +109,13 @@ pub fn draw_font_panel(
     scroll_to_current: bool,
 ) -> Option<LyricsStyle> {
     let mut new = style.clone();
-    draggable_off_screen(
-        egui::Window::new("Fonte da letra")
+    let placement = Placement::Draggable {
+        pivot: Align2::LEFT_TOP,
+        pos: Pos2::new(20.0, 20.0),
+    };
+    dialog::window(ctx, "fonte", "Fonte da letra", placement)
         .open(open)
-        .collapsible(false)
-        .resizable(false)
         .default_width(340.0)
-        .default_pos(Pos2::new(20.0, 20.0))
-        ,ctx,
-        "fonte",
-    )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.strong("Fonte:");
@@ -324,54 +319,53 @@ pub fn draw_text_panel(
         event = Some(TextPanelEvent::Save);
     }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-    draggable_off_screen(
-        egui::Window::new("Texto da letra")
-            .open(open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(420.0)
-            .default_pos(Pos2::new(380.0, 20.0)),
-        ctx,
-        "texto",
-    )
-    .show(ctx, |ui| {
-        ui.weak("Uma linha em branco separa os slides.");
-        let editor = egui::ScrollArea::vertical()
-            .max_height(360.0)
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(draft)
-                        .desired_rows(10)
-                        .desired_width(f32::INFINITY),
-                )
-            })
-            .inner;
-        if focus {
-            editor.request_focus();
-        }
-        // O Esc tira o cursor do texto (o egui faz isso): aqui, também
-        // descarta e fecha. Sem o cursor no texto, o Esc normal fecha.
-        if primary && esc && editor.lost_focus() {
-            event = Some(TextPanelEvent::Discard);
-        }
-        ui.horizontal(|ui| {
-            let (shown, total) = slide;
-            match total {
-                0 => ui.label("Sem texto"),
-                1 => ui.label("1 slide"),
-                _ => ui.label(format!("Slide {} de {}", shown + 1, total)),
-            };
-            if *draft != crate::style::SAMPLE_LYRICS && ui.button("Texto de exemplo").clicked() {
-                *draft = crate::style::SAMPLE_LYRICS.to_string();
+    let placement = Placement::Draggable {
+        pivot: Align2::LEFT_TOP,
+        pos: Pos2::new(380.0, 20.0),
+    };
+    dialog::window(ctx, "texto", "Texto da letra", placement)
+        .open(open)
+        .resizable(true)
+        .default_width(420.0)
+        .show(ctx, |ui| {
+            ui.weak("Uma linha em branco separa os slides.");
+            let editor = egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(draft)
+                            .desired_rows(10)
+                            .desired_width(f32::INFINITY),
+                    )
+                })
+                .inner;
+            if focus {
+                editor.request_focus();
             }
-        });
-        ui.horizontal(|ui| {
-            if ui.button("Salvar (Ctrl+S)").clicked() {
-                event = Some(TextPanelEvent::Save);
+            // O Esc tira o cursor do texto (o egui faz isso): aqui, também
+            // descarta e fecha. Sem o cursor no texto, o Esc normal fecha.
+            if primary && esc && editor.lost_focus() {
+                event = Some(TextPanelEvent::Discard);
             }
-            ui.weak("Esc descarta as alterações");
+            ui.horizontal(|ui| {
+                let (shown, total) = slide;
+                match total {
+                    0 => ui.label("Sem texto"),
+                    1 => ui.label("1 slide"),
+                    _ => ui.label(format!("Slide {} de {}", shown + 1, total)),
+                };
+                if *draft != crate::style::SAMPLE_LYRICS && ui.button("Texto de exemplo").clicked()
+                {
+                    *draft = crate::style::SAMPLE_LYRICS.to_string();
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Salvar (Ctrl+S)").clicked() {
+                    event = Some(TextPanelEvent::Save);
+                }
+                ui.weak("Esc descarta as alterações");
+            });
         });
-    });
     event
 }
 
@@ -405,110 +399,110 @@ pub fn draw_filter_panel(
     analyzing: Option<(usize, usize)>,
 ) -> Option<Action> {
     let mut event = None;
-    draggable_off_screen(
-        egui::Window::new("Filtros")
-            .open(open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(260.0)
-            .default_pos(Pos2::new(20.0, 20.0)),
-        ctx,
-        "filtros",
-    )
-    .show(ctx, |ui| {
-        ui.set_max_width(300.0);
-        let mut set = |action| event = Some(action);
-        section_title(
-            ui,
-            "Avaliação",
-            Some(&own_key(Win::Filters, Action::CycleRatingFilter)),
-        );
-        let rating =
-            |f: RatingFilter| format!("{} ({})", f.label(), state.count_with(|s| s.rating = f));
-        if let Some(f) = choice(
-            ui,
-            "Avaliação",
-            &RatingFilter::ALL,
-            state.filters().rating,
-            rating,
-            OptionsLook::Chips,
-        ) {
-            set(Action::SetRatingFilter(f));
-        }
-        ui.add_space(SECTION_GAP);
-        section_title(
-            ui,
-            "Tipo",
-            Some(&own_key(Win::Filters, Action::CycleKindFilter)),
-        );
-        let kind = |f: KindFilter| format!("{} ({})", f.label(), state.count_with(|s| s.kind = f));
-        if let Some(f) = choice(
-            ui,
-            "Tipo",
-            &KindFilter::ALL,
-            state.filters().kind,
-            kind,
-            OptionsLook::Chips,
-        ) {
-            set(Action::SetKindFilter(f));
-        }
-        ui.add_space(SECTION_GAP);
-        section_title(
-            ui,
-            "Emenda do loop",
-            Some(&own_key(Win::Filters, Action::CycleLoopFilter)),
-        );
-        let seam = |f: LoopFilter| format!("{} ({})", f.label(), state.count_with(|s| s.loop_ = f));
-        if let Some(f) = choice(
-            ui,
-            "Emenda do loop",
-            &LoopFilter::ALL,
-            state.filters().loop_,
-            seam,
-            OptionsLook::Chips,
-        ) {
-            set(Action::SetLoopFilter(f));
-        }
-        ui.add_space(SECTION_GAP);
-        section_title(ui, "Cor", Some("↑ ↓"));
-        if state.has_analysis() {
-            let options = state.color_options();
-            let current = state.filters().color.as_deref();
-            let selected = options.iter().position(|(o, _)| o.as_deref() == current);
-            let out = ListBox::new("Cor", options.len(), selected)
-                .default_focus()
-                .show(ui, |ui, i, selected| {
-                    let (option, count) = &options[i];
-                    ui.horizontal(|ui| {
-                        color_swatch(ui, option.as_deref());
-                        let label = format!("{} ({})", option.as_deref().unwrap_or("Todas"), count);
-                        ui.add(egui::Button::selectable(selected, label).sense(Sense::CLICK))
-                            .clicked()
-                    })
-                    .inner
-                });
-            if let Some(i) = out.picked {
-                event = Some(Action::SetColorFilter(i));
+    let placement = Placement::Draggable {
+        pivot: Align2::LEFT_TOP,
+        pos: Pos2::new(20.0, 20.0),
+    };
+    dialog::window(ctx, "filtros", "Filtros", placement)
+        .open(open)
+        .default_width(260.0)
+        .show(ctx, |ui| {
+            ui.set_max_width(300.0);
+            let mut set = |action| event = Some(action);
+            section_title(
+                ui,
+                "Avaliação",
+                Some(&own_key(Win::Filters, Action::CycleRatingFilter)),
+            );
+            let rating =
+                |f: RatingFilter| format!("{} ({})", f.label(), state.count_with(|s| s.rating = f));
+            if let Some(f) = choice(
+                ui,
+                "Avaliação",
+                &RatingFilter::ALL,
+                state.filters().rating,
+                rating,
+                OptionsLook::Chips,
+            ) {
+                set(Action::SetRatingFilter(f));
             }
-            ui.add_space(4.0);
-            let video = |action| key_for(Place::Video, action).unwrap_or_default().0;
-            ui.weak(format!(
-                "{} {} trocam o vídeo · {} galeria · {} limpa tudo · {} ou Esc fecha",
-                video(Action::Prev),
-                video(Action::Next),
-                video(Action::ToggleGallery),
-                own_key(Win::Filters, Action::ClearFilters),
-                own_key(Win::Filters, Action::ToggleFilterPanel),
-            ));
-            ui.separator();
-        } else {
-            ui.label("As cores dos vídeos desta pasta ainda não foram analisadas.");
-            ui.weak("A análise fica nas configurações (Ctrl+,), aba Análise de vídeos.");
-        }
-        if let Some((done, total)) = analyzing {
-            ui.weak(format!("Analisando os vídeos… {} de {}", done, total));
-        }
-    });
+            ui.add_space(SECTION_GAP);
+            section_title(
+                ui,
+                "Tipo",
+                Some(&own_key(Win::Filters, Action::CycleKindFilter)),
+            );
+            let kind =
+                |f: KindFilter| format!("{} ({})", f.label(), state.count_with(|s| s.kind = f));
+            if let Some(f) = choice(
+                ui,
+                "Tipo",
+                &KindFilter::ALL,
+                state.filters().kind,
+                kind,
+                OptionsLook::Chips,
+            ) {
+                set(Action::SetKindFilter(f));
+            }
+            ui.add_space(SECTION_GAP);
+            section_title(
+                ui,
+                "Emenda do loop",
+                Some(&own_key(Win::Filters, Action::CycleLoopFilter)),
+            );
+            let seam =
+                |f: LoopFilter| format!("{} ({})", f.label(), state.count_with(|s| s.loop_ = f));
+            if let Some(f) = choice(
+                ui,
+                "Emenda do loop",
+                &LoopFilter::ALL,
+                state.filters().loop_,
+                seam,
+                OptionsLook::Chips,
+            ) {
+                set(Action::SetLoopFilter(f));
+            }
+            ui.add_space(SECTION_GAP);
+            section_title(ui, "Cor", Some("↑ ↓"));
+            if state.has_analysis() {
+                let options = state.color_options();
+                let current = state.filters().color.as_deref();
+                let selected = options.iter().position(|(o, _)| o.as_deref() == current);
+                let out = ListBox::new("Cor", options.len(), selected)
+                    .default_focus()
+                    .show(ui, |ui, i, selected| {
+                        let (option, count) = &options[i];
+                        ui.horizontal(|ui| {
+                            color_swatch(ui, option.as_deref());
+                            let label =
+                                format!("{} ({})", option.as_deref().unwrap_or("Todas"), count);
+                            ui.add(egui::Button::selectable(selected, label).sense(Sense::CLICK))
+                                .clicked()
+                        })
+                        .inner
+                    });
+                if let Some(i) = out.picked {
+                    event = Some(Action::SetColorFilter(i));
+                }
+                ui.add_space(4.0);
+                let video = |action| key_for(Place::Video, action).unwrap_or_default().0;
+                ui.weak(format!(
+                    "{} {} trocam o vídeo · {} galeria · {} limpa tudo · {} ou Esc fecha",
+                    video(Action::Prev),
+                    video(Action::Next),
+                    video(Action::ToggleGallery),
+                    own_key(Win::Filters, Action::ClearFilters),
+                    own_key(Win::Filters, Action::ToggleFilterPanel),
+                ));
+                ui.separator();
+            } else {
+                ui.label("As cores dos vídeos desta pasta ainda não foram analisadas.");
+                ui.weak("A análise fica nas configurações (Ctrl+,), aba Análise de vídeos.");
+            }
+            if let Some((done, total)) = analyzing {
+                ui.weak(format!("Analisando os vídeos… {} de {}", done, total));
+            }
+        });
     event
 }
 
@@ -544,12 +538,10 @@ pub fn draw_purge_panel(
 ) -> Option<Action> {
     let mut confirmed = None;
     let mut cancel = false;
-    egui::Window::new("Apagar excluídos")
+    let placement = Placement::Fixed(Align2::CENTER_CENTER, bar.center_offset(ctx));
+    dialog::window(ctx, "apagar", "Apagar excluídos", placement)
         .open(open)
-        .collapsible(false)
-        .resizable(false)
         .default_width(380.0)
-        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
         .show(ctx, |ui| {
             if plan.is_empty() {
                 ui.label("Nenhum vídeo marcado para excluir (x).");
@@ -638,16 +630,11 @@ pub fn draw_help_panel(ctx: &egui::Context, bar: BottomBar, open: &mut bool) {
     let max_height = (screen.height() - 60.0).max(120.0);
     // Dá para arrastar (para os lados, para ler o que não coube numa tela
     // pequena), mas abre sempre no centro (não onde foi deixada da outra vez)
-    let window = draggable_off_screen(
-        egui::Window::new("Atalhos")
-            .open(open)
-            .collapsible(false)
-            .resizable(false)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(screen.center()),
-        ctx,
-        HELP_WINDOW,
-    );
+    let placement = Placement::Draggable {
+        pivot: Align2::CENTER_CENTER,
+        pos: screen.center(),
+    };
+    let window = dialog::window(ctx, HELP_WINDOW, "Atalhos", placement).open(open);
     let layer = egui::LayerId::new(egui::Order::Middle, help_window_id());
     let opening = !ctx.memory(|m| m.areas().visible_last_frame(&layer));
     let window = if opening {
@@ -685,152 +672,30 @@ pub fn draw_help_panel(ctx: &egui::Context, bar: BottomBar, open: &mut bool) {
 /// janela de escolher a pasta, que só abre pelo botão ou pelo Ctrl+O.
 pub fn draw_welcome(ctx: &egui::Context, bar: BottomBar) -> Option<Action> {
     let mut action = None;
-    egui::Window::new("Curador de Vídeos em Loop")
-        .id(egui::Id::unique("boas-vindas"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
-        .show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.label(
-                "Escolha a pasta onde estão os vídeos de fundo. O app mostra um \
+    let placement = Placement::Fixed(Align2::CENTER_CENTER, bar.center_offset(ctx));
+    dialog::window(ctx, "boas-vindas", "Curador de Vídeos em Loop", placement).show(ctx, |ui| {
+        ui.set_max_width(420.0);
+        ui.label(
+            "Escolha a pasta onde estão os vídeos de fundo. O app mostra um \
                  de cada vez, com a letra por cima, para você marcar os que \
                  valem a pena.",
-            );
-            ui.add_space(12.0);
-            ui.vertical_centered(|ui| {
-                let button = egui::Button::new(
-                    RichText::new("Escolher a pasta dos vídeos (Ctrl+O)").size(16.0),
-                );
-                if ui.add(button).clicked() {
-                    action = Some(Action::ChangeFolder);
-                }
-            });
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Nas próximas vezes, o app já abre na última pasta usada.")
-                    .color(NOTE_COLOR),
-            );
+        );
+        ui.add_space(12.0);
+        ui.vertical_centered(|ui| {
+            let button =
+                egui::Button::new(RichText::new("Escolher a pasta dos vídeos (Ctrl+O)").size(16.0));
+            if ui.add(button).clicked() {
+                action = Some(Action::ChangeFolder);
+            }
         });
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Nas próximas vezes, o app já abre na última pasta usada.")
+                .color(NOTE_COLOR),
+        );
+    });
     action
 }
-
-/// Contorno amarelo no controle com o foco do teclado (Tab): o realce do
-/// egui quase não aparece. Os campos de texto já mostram o cursor e a borda.
-pub fn draw_focus_ring(ctx: &egui::Context) {
-    let Some(id) = ctx.memory(|m| m.focused()) else {
-        return;
-    };
-    // No título e no X o foco só passa (ver `skip_close_button`): sem o
-    // contorno, que piscaria
-    if ctx.text_edit_focused() || in_title_bar(ctx, id) {
-        return;
-    }
-    let Some(resp) = ctx.read_response(id) else {
-        return;
-    };
-    // Numa lista que rola, só a parte visível do controle (interact_rect)
-    if resp.interact_rect.is_negative() || resp.interact_rect.area() <= 0.0 {
-        return;
-    }
-    ctx.layer_painter(resp.layer_id).rect_stroke(
-        resp.interact_rect.expand(FOCUS_RING_GAP),
-        CornerRadius::same(4),
-        Stroke::new(FOCUS_RING_WIDTH, YELLOW),
-        egui::StrokeKind::Outside,
-    );
-}
-
-/// O título e o X de fechar das janelas não são paradas do Tab, como nos
-/// diálogos de desktop (arrasta-se com o mouse; o Esc fecha). O egui não
-/// deixa tirá-los do Tab: o título (das janelas que se arrastam) tem o id
-/// `"__title_click"` da janela, e o X é o controle pequeno no canto de cima,
-/// à direita. Se o foco do teclado caiu num deles, anota o sentido (Tab ou
-/// Shift+Tab), e [`pass_close_button`] o passa adiante no quadro seguinte.
-/// Numa janela sem outro controle (a lista de atalhos), o foco ia e voltava
-/// entre os dois para sempre: depois de [`MAX_SKIPS`] seguidos, ele sai.
-pub fn skip_close_button(ctx: &egui::Context) {
-    let Some((id, via)) = ctx.memory(|m| m.focused().zip(m.focused_via())) else {
-        return;
-    };
-    if !matches!(
-        via,
-        egui::FocusDirection::Next | egui::FocusDirection::Previous
-    ) {
-        return;
-    }
-    let skips = ctx.data(|d| d.get_temp::<usize>(skips_id())).unwrap_or(0);
-    if !in_title_bar(ctx, id) {
-        ctx.data_mut(|d| d.remove::<usize>(skips_id()));
-    } else if skips >= MAX_SKIPS {
-        ctx.data_mut(|d| d.remove::<usize>(skips_id()));
-        ctx.memory_mut(|m| m.surrender_focus(id));
-    } else {
-        ctx.data_mut(|d| {
-            d.insert_temp(close_skip_id(), via);
-            d.insert_temp(skips_id(), skips + 1);
-        });
-        ctx.request_repaint();
-    }
-}
-
-/// O controle `id` é o título de uma janela ou o X de fechar dela.
-fn in_title_bar(ctx: &egui::Context, id: egui::Id) -> bool {
-    let Some(resp) = ctx.read_response(id) else {
-        return false;
-    };
-    let window_id = resp.layer_id.id;
-    let Some(window) = ctx.memory(|m| m.area_rect(window_id)) else {
-        return false;
-    };
-    let close = resp.rect.width() <= CLOSE_BUTTON_ZONE
-        && resp.rect.right() >= window.right() - CLOSE_BUTTON_ZONE
-        && resp.rect.top() <= window.top() + CLOSE_BUTTON_ZONE;
-    let title = id == window_id.with("__title_click");
-    resp.layer_id.order == egui::Order::Middle && (close || title)
-}
-
-/// Quantos controles do título (ele e o X) o Tab pula seguidos, no máximo.
-const MAX_SKIPS: usize = 2;
-
-fn skips_id() -> egui::Id {
-    egui::Id::unique("pulos-do-titulo")
-}
-
-/// Passa adiante o foco que caiu no X (ver [`skip_close_button`]). Chamar
-/// antes de desenhar as janelas.
-pub fn pass_close_button(ctx: &egui::Context) {
-    if let Some(via) = ctx.data_mut(|d| d.remove_temp::<egui::FocusDirection>(close_skip_id())) {
-        ctx.memory_mut(|m| m.move_focus(via));
-    }
-}
-
-/// Distância do canto da janela em que fica o X de fechar.
-const CLOSE_BUTTON_ZONE: f32 = 48.0;
-
-fn close_skip_id() -> egui::Id {
-    egui::Id::unique("pular-o-x")
-}
-
-/// O controle clicado numa janela fica com o foco, como se tivesse chegado
-/// nele pelo Tab: as setas e o Tab continuam dali.
-pub fn focus_clicked_control(ctx: &egui::Context) {
-    let Some(id) = ctx.interaction_snapshot(|s| s.clicked) else {
-        return;
-    };
-    // O título (arrastado) e o X não ficam com o foco
-    let in_window = ctx
-        .read_response(id)
-        .is_some_and(|r| r.sense.is_focusable() && r.layer_id.order == egui::Order::Middle)
-        && !in_title_bar(ctx, id);
-    if in_window {
-        ctx.memory_mut(|m| m.request_focus(id));
-    }
-}
-
-/// Afastamento e espessura do contorno do foco do teclado.
-const FOCUS_RING_GAP: f32 = 2.0;
-const FOCUS_RING_WIDTH: f32 = 2.0;
 
 /// Espaço entre as seções de uma janela (filtros, atalhos).
 pub(super) const SECTION_GAP: f32 = 12.0;
@@ -841,37 +706,6 @@ pub(super) const SECTION_GAP: f32 = 12.0;
 /// [`super::WINDOW_KEYS`]).
 fn own_key(win: Win, action: Action) -> String {
     key_for(Place::Window(win), action).unwrap_or_default().0
-}
-
-/// Quanto do título de uma janela fica na tela quando ela é arrastada para
-/// fora: a altura dele, embaixo; a largura, nos lados.
-const TITLE_LEFT_VISIBLE: Vec2 = Vec2::new(120.0, 36.0);
-
-/// A janela `window` (de id `name`) pode ser arrastada para fora da tela,
-/// para baixo e para os lados, até sobrar só um pedaço do título dela (por
-/// onde se arrasta de volta): para ver a letra grande, ou o vídeo, atrás.
-/// Para cima, só até a borda (o título não sumiria). O egui só deixa a
-/// janela inteira dentro do retângulo dado: ele passa da tela o tamanho da
-/// janela (a do quadro anterior) menos o pedaço do título.
-pub(super) fn draggable_off_screen<'a>(
-    window: egui::Window<'a>,
-    ctx: &egui::Context,
-    name: &str,
-) -> egui::Window<'a> {
-    let id = window_id(name);
-    let mut limits = ctx.content_rect();
-    if let Some(size) = ctx.memory(|m| m.area_rect(id)).map(|r| r.size()) {
-        let out = (size - TITLE_LEFT_VISIBLE).max(Vec2::ZERO);
-        limits.min.x -= out.x;
-        limits.max.x += out.x;
-        limits.max.y += out.y;
-    }
-    window.id(id).constrain_to(limits)
-}
-
-/// O id de uma janela que pode sair da tela (ver [`draggable_off_screen`]).
-pub(super) fn window_id(name: &str) -> egui::Id {
-    egui::Id::unique(("janela", name))
 }
 
 fn section_title(ui: &mut egui::Ui, title: &str, key: Option<&str>) {
@@ -887,7 +721,7 @@ fn section_title(ui: &mut egui::Ui, title: &str, key: Option<&str>) {
 const HELP_WINDOW: &str = "atalhos";
 
 fn help_window_id() -> egui::Id {
-    window_id(HELP_WINDOW)
+    dialog::id(HELP_WINDOW)
 }
 
 fn help_sections(ui: &mut egui::Ui, sections: &[super::Section]) {
@@ -1004,27 +838,24 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: SimulatedScreen, actions: &mu
 /// Devolve Some(true) para analisar, Some(false) para "agora não".
 pub fn draw_analysis_prompt(ctx: &egui::Context, bar: BottomBar, pending: usize) -> Option<bool> {
     let mut answer = None;
-    egui::Window::new("Analisar os vídeos?")
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, bar.center_offset(ctx))
-        .show(ctx, |ui| {
-            ui.label(format!(
-                "{} vídeo(s) desta pasta ainda não foram analisados.",
-                pending
-            ));
-            ui.weak("A análise roda em segundo plano; dá para usar o app enquanto isso.");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Analisar agora").clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("Agora não").clicked() {
-                    answer = Some(false);
-                }
-            });
-            ui.weak("Dá para mudar isso nas configurações (Ctrl+,), aba Análise de vídeos.");
+    let placement = Placement::Fixed(Align2::CENTER_CENTER, bar.center_offset(ctx));
+    dialog::window(ctx, "analisar", "Analisar os vídeos?", placement).show(ctx, |ui| {
+        ui.label(format!(
+            "{} vídeo(s) desta pasta ainda não foram analisados.",
+            pending
+        ));
+        ui.weak("A análise roda em segundo plano; dá para usar o app enquanto isso.");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Analisar agora").clicked() {
+                answer = Some(true);
+            }
+            if ui.button("Agora não").clicked() {
+                answer = Some(false);
+            }
         });
+        ui.weak("Dá para mudar isso nas configurações (Ctrl+,), aba Análise de vídeos.");
+    });
     answer
 }
 
@@ -1178,96 +1009,6 @@ mod keyboard_tests {
     }
 
     #[test]
-    /// A janela de fonte sai da tela pelo título, para baixo e para os
-    /// lados, até sobrar só um pedaço dele (para ver a letra grande atrás),
-    /// e não some.
-    fn janela_de_fonte_sai_da_tela_ate_sobrar_o_titulo() {
-        let mut h = fonts_harness();
-        h.run();
-        let screen = h.ctx.content_rect();
-        let window =
-            |h: &Harness<Fonts>| h.ctx.memory(|m| m.area_rect(window_id("fonte"))).unwrap();
-        assert!(window(&h).height() > TITLE_LEFT_VISIBLE.y + 100.0);
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        // Arrasta pelo título, ao lado do nome
-        let drag = |h: &mut Harness<Fonts>, by: Vec2| {
-            let from = window(h).left_top() + Vec2::new(200.0, 12.0);
-            let to = from + by;
-            h.event(egui::Event::PointerMoved(from));
-            h.step();
-            h.event(button(from, true));
-            h.step();
-            for step in 1..=10 {
-                h.event(egui::Event::PointerMoved(from + by * step as f32 / 10.0));
-                h.step();
-            }
-            h.event(button(to, false));
-            h.run();
-            window(h)
-        };
-        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
-        let rect = drag(&mut h, Vec2::new(0.0, 5000.0));
-        assert!(
-            near(rect.top(), screen.bottom() - TITLE_LEFT_VISIBLE.y),
-            "{rect:?}"
-        );
-        let rect = drag(&mut h, Vec2::new(5000.0, 0.0));
-        assert!(
-            near(rect.left(), screen.right() - TITLE_LEFT_VISIBLE.x),
-            "{rect:?}"
-        );
-        let rect = drag(&mut h, Vec2::new(-10000.0, -10000.0));
-        assert!(near(rect.right(), TITLE_LEFT_VISIBLE.x), "{rect:?}");
-        assert!(near(rect.top(), 0.0), "{rect:?}");
-    }
-
-    #[test]
-    /// O Tab não para no título nem no X; na lista de atalhos, que não tem
-    /// outro controle, o foco não fica indo e voltando entre os dois.
-    fn tab_nao_para_no_titulo() {
-        let mut h = Harness::builder().allow_missing_glyphs().build_ui_state(
-            |ui, open: &mut bool| {
-                let ctx = ui.ctx().clone();
-                pass_close_button(&ctx);
-                draw_help_panel(&ctx, BottomBar::default(), open);
-                skip_close_button(&ctx);
-                draw_focus_ring(&ctx);
-            },
-            true,
-        );
-        h.run();
-        // O contorno amarelo do foco, entre o que foi desenhado
-        let ring = |h: &Harness<bool>| {
-            h.output().shapes.iter().any(|c| {
-                matches!(&c.shape, egui::epaint::Shape::Rect(r)
-                    if r.stroke.color == YELLOW && r.stroke.width == FOCUS_RING_WIDTH)
-            })
-        };
-        for _ in 0..3 {
-            h.event(egui::Event::Key {
-                key: Key::Tab,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            });
-            // Nem por um quadro o contorno aparece no título
-            for _ in 0..4 {
-                h.step();
-                assert!(!ring(&h));
-            }
-            // Antes, não parava de redesenhar (o foco pulava a cada quadro)
-            h.run();
-            assert_eq!(h.ctx.memory(|m| m.focused()), None);
-        }
-    }
-
-    #[test]
     /// A lista de atalhos sai da tela pelos lados (para ler o que não coube
     /// numa tela pequena) e, fechada, abre de novo no centro.
     fn atalhos_arrastam_e_abrem_no_centro() {
@@ -1302,7 +1043,7 @@ mod keyboard_tests {
         }
         h.event(button(from + by, false));
         h.run();
-        assert!((window(&h).right() - TITLE_LEFT_VISIBLE.x).abs() < 1.0);
+        assert!(window(&h).center().x < 0.0, "{:?}", window(&h));
         *h.state_mut() = false;
         h.run();
         *h.state_mut() = true;
@@ -1360,7 +1101,6 @@ mod keyboard_tests {
                     Keys::window(Win::Settings, Place::Video),
                     &Menu::None,
                 ));
-                pass_close_button(&ctx);
                 let status = AnalysisStatus {
                     running: None,
                     pending: 0,
@@ -1368,18 +1108,19 @@ mod keyboard_tests {
                     error: None,
                 };
                 let shown = st.settings.clone();
-                if let Some(SettingsEvent::Changed(s)) = draw_settings_panel(
-                    &ctx,
-                    BottomBar::default(),
-                    &mut st.open,
-                    &mut st.tab,
-                    &shown,
-                    &status,
-                ) {
+                let event = dialog::frame(&ctx, true, || {
+                    draw_settings_panel(
+                        &ctx,
+                        BottomBar::default(),
+                        &mut st.open,
+                        &mut st.tab,
+                        &shown,
+                        &status,
+                    )
+                });
+                if let Some(SettingsEvent::Changed(s)) = event {
                     st.settings = s;
                 }
-                focus_clicked_control(&ctx);
-                skip_close_button(&ctx);
             },
             Settings {
                 settings: Default::default(),

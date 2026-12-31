@@ -5,11 +5,14 @@
 //! - [`panels`]: janelas de monitores, fonte, texto, filtros, apagar e
 //!   atalhos;
 //! - [`settings`]: a janela de configurações;
+//! - [`dialog`]: o jeito de diálogo de desktop de todas as janelas (Tab,
+//!   foco, contorno amarelo, arrastar para fora da tela);
 //! - [`gallery`]: a grade da galeria;
 //! - [`keys`]: o mapa de teclas;
 //! - [`shortcuts`]: a tabela dos atalhos (teclas, ajuda e rodapé);
 //! - [`widgets`]: lista, opções e combo com o teclado de um app de desktop.
 
+pub mod dialog;
 mod gallery;
 mod hud;
 mod keys;
@@ -27,6 +30,8 @@ pub use scene::*;
 pub use settings::*;
 pub use shortcuts::*;
 pub use widgets::*;
+
+use dialog::Placement;
 
 use crate::action::Action;
 use crate::analysis::VideoAnalysis;

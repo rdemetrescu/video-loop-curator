@@ -64,48 +64,44 @@ pub fn draw_settings_panel(
 ) -> Option<SettingsEvent> {
     let mut new = settings.clone();
     let mut analyze = None;
-    draggable_off_screen(
-        egui::Window::new("Configurações")
-            .open(open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(560.0)
-            // Abre no centro, mas dá para arrastar (para ver a galeria ao mudar
-            // o nível do alerta)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(bar.free_rect(ctx).center()),
-        ctx,
-        "configuracoes",
-    )
-    .show(ctx, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(150.0);
-                let label = |t: SettingsTab| t.label().to_string();
-                if let Some(t) = choice(
-                    ui,
-                    "Abas",
-                    &SettingsTab::ALL,
-                    *tab,
-                    label,
-                    OptionsLook::Tabs,
-                ) {
-                    *tab = t;
-                }
-                ui.add_space(SECTION_GAP);
-                ui.label(RichText::new(app_version()).color(NOTE_COLOR));
-            });
-            ui.separator();
-            ui.vertical(|ui| {
-                ui.set_width(380.0);
-                match tab {
-                    SettingsTab::Bitrate => bitrate_tab(ui, &mut new),
-                    SettingsTab::Analysis => analyze = analysis_tab(ui, &mut new, analysis),
-                    SettingsTab::Video => video_tab(ui, &mut new),
-                }
+    // Abre no centro, mas dá para arrastar (para ver a galeria ao mudar o
+    // nível do alerta)
+    let placement = Placement::Draggable {
+        pivot: Align2::CENTER_CENTER,
+        pos: bar.free_rect(ctx).center(),
+    };
+    dialog::window(ctx, "configuracoes", "Configurações", placement)
+        .open(open)
+        .default_width(560.0)
+        .show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(150.0);
+                    let label = |t: SettingsTab| t.label().to_string();
+                    if let Some(t) = choice(
+                        ui,
+                        "Abas",
+                        &SettingsTab::ALL,
+                        *tab,
+                        label,
+                        OptionsLook::Tabs,
+                    ) {
+                        *tab = t;
+                    }
+                    ui.add_space(SECTION_GAP);
+                    ui.label(RichText::new(app_version()).color(NOTE_COLOR));
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.set_width(380.0);
+                    match tab {
+                        SettingsTab::Bitrate => bitrate_tab(ui, &mut new),
+                        SettingsTab::Analysis => analyze = analysis_tab(ui, &mut new, analysis),
+                        SettingsTab::Video => video_tab(ui, &mut new),
+                    }
+                });
             });
         });
-    });
     if let Some(all) = analyze {
         Some(if all {
             SettingsEvent::AnalyzeAll

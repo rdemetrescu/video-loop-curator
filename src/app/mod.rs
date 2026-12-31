@@ -257,33 +257,39 @@ impl Core {
                 .or(playback_error.as_deref())
                 .or(self.session.projection.error.as_deref())
                 .or(self.font_error.as_deref())
+                .map(str::to_owned)
         } else {
             None
         };
         let peek = self.always_peek || self.peek.is_some();
-        let (mut clicked, bar) = in_frame(ui, target.frame, |ui| {
-            view::draw_main(
-                ui,
-                &self.session.state,
-                &shown,
-                scene,
-                gallery.as_ref(),
-                peek,
-                extra_error,
-            )
+        let role = self.panels_role(ctx.viewport_id());
+        // As janelas (as boas-vindas, dentro de draw_main, também)
+        let clicked = view::dialog::frame(&ctx, role == Some(true), || {
+            let (mut clicked, bar) = in_frame(ui, target.frame, |ui| {
+                view::draw_main(
+                    ui,
+                    &self.session.state,
+                    &shown,
+                    scene,
+                    gallery.as_ref(),
+                    peek,
+                    extra_error.as_deref(),
+                )
+            });
+            if let Some(primary) = role {
+                clicked.extend(self.draw_panels(&ctx, primary, bar));
+            }
+            if self.session.panels.menu != view::Menu::None {
+                view::draw_menu(
+                    &ctx,
+                    &self.session.panels.menu,
+                    self.session.slides.timer,
+                    self.session.state.style().slide_interval_secs,
+                    bar,
+                );
+            }
+            clicked
         });
-        if let Some(primary) = self.panels_role(ctx.viewport_id()) {
-            clicked.extend(self.draw_panels(&ctx, primary, bar));
-        }
-        if self.session.panels.menu != view::Menu::None {
-            view::draw_menu(
-                &ctx,
-                &self.session.panels.menu,
-                self.session.slides.timer,
-                self.session.state.style().slide_interval_secs,
-                bar,
-            );
-        }
         if let Some((text, since)) = &self.toast {
             if self.toast_sticky || since.elapsed() < TOAST_DURATION {
                 view::draw_toast(&ctx, text);
@@ -344,9 +350,6 @@ impl Core {
     ) -> Vec<Action> {
         let mut clicked = Vec::new();
         let mut events = Vec::new();
-        if primary {
-            view::pass_close_button(ctx);
-        }
         // Fica falso se a janela aberta for fechada neste quadro
         let mut open = true;
         if self.session.panels.is_open(Win::Monitors) {
@@ -472,11 +475,6 @@ impl Core {
         // Por último, para ficar por cima da janela que estiver aberta
         if self.session.panels.help {
             view::draw_help_panel(ctx, bar, &mut self.session.panels.help);
-        }
-        if primary {
-            view::focus_clicked_control(ctx);
-            view::skip_close_button(ctx);
-            view::draw_focus_ring(ctx);
         }
         clicked
     }

@@ -1,7 +1,7 @@
 //! Componentes das janelas com o teclado de um app de desktop. Cada
 //! componente é uma parada só do Tab; dentro dele, as setas (e Home, End,
 //! PageUp, PageDown) mudam a escolha, e o clique também o deixa com o foco.
-//! O contorno amarelo do foco é desenhado por `draw_focus_ring`. Cada uso
+//! O contorno amarelo do foco vem de [`super::dialog::frame`]. Cada uso
 //! pode pedir teclas a mais (ex.: ← → mudam o tamanho na lista de fontes).
 
 use super::*;
