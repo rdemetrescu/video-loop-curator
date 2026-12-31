@@ -33,7 +33,7 @@ pub use widgets::*;
 
 use dialog::Placement;
 
-use crate::action::Action;
+use crate::action::{Action, WindowEvent};
 use crate::analysis::VideoAnalysis;
 use crate::curation::{Mark, Status};
 use crate::fonts::FontCatalog;

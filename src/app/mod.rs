@@ -17,11 +17,12 @@ mod session;
 mod slides;
 mod work;
 
+use crate::action::WindowEvent;
 use current::{Current, SeamStart};
 use gallery::GalleryRuntime;
 use panels::Panels;
 use projection::{projection_id, Projection};
-use session::{Effect, Env, Session, WindowEvent};
+use session::{Effect, Env, Session};
 use slides::Slides;
 use work::Work;
 
@@ -370,59 +371,31 @@ impl Core {
         }
         if self.session.panels.is_open(Win::Text) {
             let (_, index, total) = self.session.slides.current(ctx, self.session.state.style());
-            let draft = self
-                .session
-                .panels
-                .text_draft
-                .get_or_insert_with(|| self.session.state.style().text.clone());
-            let event = view::draw_text_panel(
-                ctx,
-                &mut open,
-                draft,
-                primary && std::mem::take(&mut self.session.panels.focus_text),
-                (index, total),
-                primary,
-            );
-            match event {
-                Some(view::TextPanelEvent::Save) => events.push(WindowEvent::SaveText),
-                Some(view::TextPanelEvent::Discard) => open = false,
-                None => {}
+            let focus = primary && self.session.panels.take_focus_text();
+            // A sessão cria o rascunho ao abrir a janela (ver `text_draft`)
+            if let Some(draft) = &mut self.session.panels.text_draft {
+                events.extend(view::draw_text_panel(
+                    ctx,
+                    &mut open,
+                    draft,
+                    focus,
+                    (index, total),
+                    primary,
+                ));
             }
         }
         if self.session.panels.is_open(Win::Fonts) {
             let catalog = self.catalog.as_ref().and_then(|c| c.get());
-            let scroll = if primary {
-                let scroll = self.session.panels.font_scroll && catalog.is_some();
-                if scroll {
-                    self.session.panels.font_scroll = false;
-                }
-                scroll
-            } else {
-                // A cópia rola a lista quando a fonte muda (ou ao aparecer)
-                let seen = egui::Id::unique(("fonte_vista", ctx.viewport_id()));
-                let font = self
-                    .session
-                    .state
-                    .style()
-                    .font
-                    .as_ref()
-                    .map(|f| f.family.clone());
-                let changed = ctx.data_mut(|d| {
-                    let last = d.get_temp::<Option<String>>(seen);
-                    d.insert_temp(seen, font.clone());
-                    last != Some(font)
-                });
-                changed && catalog.is_some()
-            };
-            let changed = view::draw_font_panel(
+            let scroll = primary && self.session.panels.take_font_scroll(catalog.is_some());
+            events.extend(view::draw_font_panel(
                 ctx,
                 &mut open,
                 catalog,
                 &mut self.session.panels.font_ui,
                 self.session.state.style(),
                 scroll,
-            );
-            events.extend(changed.map(WindowEvent::Style));
+                primary,
+            ));
         }
         if self.session.panels.is_open(Win::Filters) {
             let analyzing = self.work.analysis_progress();
@@ -441,33 +414,24 @@ impl Core {
                 total: self.session.state.video_names().len(),
                 error: self.session.analysis_error.as_deref(),
             };
-            let event = view::draw_settings_panel(
+            events.extend(view::draw_settings_panel(
                 ctx,
                 bar,
                 &mut open,
                 &mut self.session.panels.settings_tab,
                 &self.session.settings,
                 &status,
-            );
-            events.extend(event.map(|event| match event {
-                view::SettingsEvent::Changed(settings) => WindowEvent::Settings(settings),
-                view::SettingsEvent::AnalyzeNow => WindowEvent::Analyze {
-                    from_scratch: false,
-                },
-                view::SettingsEvent::AnalyzeAll => WindowEvent::Analyze { from_scratch: true },
-            }));
+            ));
         }
         if !open {
             events.push(WindowEvent::Closed);
         }
         if self.session.panels.prompt {
-            match view::draw_analysis_prompt(ctx, bar, self.session.state.unanalyzed_count()) {
-                Some(true) => events.push(WindowEvent::Analyze {
-                    from_scratch: false,
-                }),
-                Some(false) => events.push(WindowEvent::DeclinePrompt),
-                None => {}
-            }
+            events.extend(view::draw_analysis_prompt(
+                ctx,
+                bar,
+                self.session.state.unanalyzed_count(),
+            ));
         }
         for event in events {
             self.window(ctx, event);

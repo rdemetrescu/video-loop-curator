@@ -40,15 +40,6 @@ pub struct AnalysisStatus<'a> {
     pub error: Option<&'a str>,
 }
 
-/// O que mudou na janela de configurações.
-pub enum SettingsEvent {
-    Changed(Settings),
-    /// Botão "Analisar agora".
-    AnalyzeNow,
-    /// Botão "Analisar tudo de novo": todos os vídeos, do zero.
-    AnalyzeAll,
-}
-
 /// Página do YouTube com a tabela de taxas, já aberta na parte das taxas.
 pub const YOUTUBE_BITRATES_URL: &str =
     "https://support.google.com/youtube/answer/1722171?hl=pt-BR#zippy=%2Ctaxa-de-bits";
@@ -61,7 +52,7 @@ pub fn draw_settings_panel(
     tab: &mut SettingsTab,
     settings: &Settings,
     analysis: &AnalysisStatus,
-) -> Option<SettingsEvent> {
+) -> Option<WindowEvent> {
     let mut new = settings.clone();
     let mut analyze = None;
     // Abre no centro, mas dá para arrastar (para ver a galeria ao mudar o
@@ -102,14 +93,11 @@ pub fn draw_settings_panel(
                 });
             });
         });
-    if let Some(all) = analyze {
-        Some(if all {
-            SettingsEvent::AnalyzeAll
-        } else {
-            SettingsEvent::AnalyzeNow
-        })
+    // "Analisar agora" ou "Analisar tudo de novo" (todos, do zero)
+    if let Some(from_scratch) = analyze {
+        Some(WindowEvent::Analyze { from_scratch })
     } else {
-        (new != *settings).then_some(SettingsEvent::Changed(new))
+        (new != *settings).then_some(WindowEvent::Settings(new))
     }
 }
 

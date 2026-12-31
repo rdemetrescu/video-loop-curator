@@ -10,14 +10,13 @@ use super::panels::Panels;
 use super::projection::Projection;
 use super::slides::{Slides, SLIDE_INTERVAL};
 use super::work::{Copied, Done, Purged};
-use crate::action::Action;
+use crate::action::{Action, WindowEvent};
 use crate::analysis::AnalysisResult;
 use crate::compress::Kind;
 use crate::curation::PurgePlan;
 use crate::filters::{cycle, FilterSet, KindFilter, LoopFilter, RatingFilter};
 use crate::settings::Settings;
 use crate::state::AppState;
-use crate::style::LyricsStyle;
 use crate::video_info::{fmt_number, size_label};
 use crate::view::{self, Win};
 use std::path::PathBuf;
@@ -64,24 +63,6 @@ pub(super) struct Env {
     pub(super) selects_many: bool,
     /// A análise dos vídeos está rodando.
     pub(super) analyzing: bool,
-}
-
-/// O que uma janela devolveu (as que não devolvem [`Action`]s).
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum WindowEvent {
-    /// A janela aberta foi fechada (no X, ou "Descartar" na de texto).
-    Closed,
-    /// Ctrl+S na janela de texto: o rascunho vai para a tela.
-    SaveText,
-    /// A janela de fonte mudou o estilo da letra.
-    Style(LyricsStyle),
-    /// As configurações mudaram.
-    Settings(Settings),
-    /// Analisar os vídeos (nas configurações ou na pergunta): só os que
-    /// faltam, ou todos de novo (`from_scratch`).
-    Analyze { from_scratch: bool },
-    /// "Agora não" na pergunta da análise.
-    DeclinePrompt,
 }
 
 /// O que o `Core` faz depois de uma ação.
@@ -1100,6 +1081,21 @@ mod tests {
         assert_eq!(s.check_analysis(true), None); // espera a que está rodando
         assert_eq!(s.check_analysis(false), Some(Effect::StartAnalysis(false)));
         assert_eq!(s.check_analysis(false), None); // uma vez só
+    }
+
+    #[test]
+    /// Abrir a janela de texto põe o cursor nela uma vez; a de fonte rola a
+    /// lista até a atual uma vez, assim que houver a lista de fontes.
+    fn janelas_pedem_o_foco_e_a_rolagem_uma_vez() {
+        let mut s = session(&["a.mp4"]);
+        let env = Env::default();
+        s.handle(Action::ToggleTextPanel, &env);
+        assert!(s.panels.take_focus_text());
+        assert!(!s.panels.take_focus_text());
+        s.handle(Action::ToggleFontPanel, &env);
+        assert!(!s.panels.take_font_scroll(false)); // procurando as fontes
+        assert!(s.panels.take_font_scroll(true));
+        assert!(!s.panels.take_font_scroll(true));
     }
 
     #[test]

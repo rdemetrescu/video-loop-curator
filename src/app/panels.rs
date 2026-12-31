@@ -57,6 +57,22 @@ impl Panels {
         open
     }
 
+    /// Pôr o cursor no editor de texto neste quadro? Só uma vez (ver
+    /// `focus_text`).
+    pub(super) fn take_focus_text(&mut self) -> bool {
+        std::mem::take(&mut self.focus_text)
+    }
+
+    /// Rolar a lista de fontes até a atual neste quadro? Só uma vez, e só
+    /// quando já há a lista (`catalog_ready`): antes disso, a marcação fica.
+    pub(super) fn take_font_scroll(&mut self, catalog_ready: bool) -> bool {
+        let scroll = self.font_scroll && catalog_ready;
+        if scroll {
+            self.font_scroll = false;
+        }
+        scroll
+    }
+
     pub(super) fn close_all(&mut self) {
         self.open = None;
         self.help = false;

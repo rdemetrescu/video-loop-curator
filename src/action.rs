@@ -1,10 +1,14 @@
 //! As ações que a interface manda (teclas, botões, cliques), em qualquer
 //! janela. Quem as trata é a `app::session::Session`: as do vídeo atual e
 //! das marcações viram operações do [`crate::state::AppState`]; as das
-//! janelas, da projeção e dos slides ficam com ela.
+//! janelas, da projeção e dos slides ficam com ela. O que as janelas
+//! devolvem além delas (salvar o texto, o estilo novo…) é um [`WindowEvent`],
+//! que também vai para a sessão.
 
 use crate::curation::Status;
 use crate::filters::{KindFilter, LoopFilter, RatingFilter};
+use crate::settings::Settings;
+use crate::style::LyricsStyle;
 
 /// Ações disparadas por teclado ou botões (em qualquer janela).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -144,4 +148,22 @@ pub enum CursorMove {
     Right,
     Home,
     End,
+}
+
+/// O que uma janela devolveu (as que não devolvem [`Action`]s).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WindowEvent {
+    /// A janela aberta foi fechada (no X, ou "Descartar" na de texto).
+    Closed,
+    /// Ctrl+S na janela de texto: o rascunho vai para a tela.
+    SaveText,
+    /// A janela de fonte mudou o estilo da letra.
+    Style(LyricsStyle),
+    /// As configurações mudaram.
+    Settings(Settings),
+    /// Analisar os vídeos (nas configurações ou na pergunta): só os que
+    /// faltam, ou todos de novo (`from_scratch`).
+    Analyze { from_scratch: bool },
+    /// "Agora não" na pergunta da análise.
+    DeclinePrompt,
 }

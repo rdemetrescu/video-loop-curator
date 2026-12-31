@@ -99,7 +99,9 @@ pub struct FontPanelUi {
 /// Janela (t f) para escolher a fonte da letra, o estilo e o tamanho. Na
 /// lista, além das teclas de lista, ← → mudam o tamanho e o Espaço marca a
 /// fonte atual como preferida (☆). `scroll_to_current`: rolar a lista até a
-/// fonte atual (ao abrir). Devolve o estilo novo quando algo muda.
+/// fonte atual (ao abrir). Nas cópias (`primary` falso), a lista rola sozinha
+/// quando a fonte muda, ou ao aparecer. Devolve o estilo novo quando algo
+/// muda.
 pub fn draw_font_panel(
     ctx: &egui::Context,
     open: &mut bool,
@@ -107,7 +109,13 @@ pub fn draw_font_panel(
     panel: &mut FontPanelUi,
     style: &LyricsStyle,
     scroll_to_current: bool,
-) -> Option<LyricsStyle> {
+    primary: bool,
+) -> Option<WindowEvent> {
+    let scroll_to_current = if primary {
+        scroll_to_current
+    } else {
+        font_changed_here(ctx, style)
+    } && catalog.is_some();
     let mut new = style.clone();
     let placement = Placement::Draggable {
         pivot: Align2::LEFT_TOP,
@@ -288,19 +296,23 @@ pub fn draw_font_panel(
                  o tamanho e Espaço marca a ☆. Tab passa pelos outros controles.",
             );
         });
-    (new != *style).then_some(new)
+    (new != *style).then_some(WindowEvent::Style(new))
+}
+
+/// A fonte da letra mudou desde o quadro anterior nesta janela do app (ou
+/// a janela de fonte acabou de aparecer nela).
+fn font_changed_here(ctx: &egui::Context, style: &LyricsStyle) -> bool {
+    let seen = egui::Id::unique(("fonte_vista", ctx.viewport_id()));
+    let font = style.font.as_ref().map(|f| f.family.clone());
+    ctx.data_mut(|d| {
+        let last = d.get_temp::<Option<String>>(seen);
+        d.insert_temp(seen, font.clone());
+        last != Some(font)
+    })
 }
 
 /// Altura da lista de fontes (rola se não couber).
 const FONT_LIST_HEIGHT: f32 = 220.0;
-
-/// O que aconteceu na janela de texto.
-pub enum TextPanelEvent {
-    /// Ctrl+S: o rascunho vai para a tela.
-    Save,
-    /// Esc com o cursor no texto: descarta e fecha.
-    Discard,
-}
 
 /// Janela (t e) para editar o texto da letra. Edita um rascunho (`draft`):
 /// a letra na tela só muda com Ctrl+S; Esc ou fechar descarta. Só a janela
@@ -313,10 +325,10 @@ pub fn draw_text_panel(
     focus: bool,
     slide: (usize, usize),
     primary: bool,
-) -> Option<TextPanelEvent> {
+) -> Option<WindowEvent> {
     let mut event = None;
     if primary && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S)) {
-        event = Some(TextPanelEvent::Save);
+        event = Some(WindowEvent::SaveText);
     }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
     let placement = Placement::Draggable {
@@ -345,7 +357,7 @@ pub fn draw_text_panel(
             // O Esc tira o cursor do texto (o egui faz isso): aqui, também
             // descarta e fecha. Sem o cursor no texto, o Esc normal fecha.
             if primary && esc && editor.lost_focus() {
-                event = Some(TextPanelEvent::Discard);
+                event = Some(WindowEvent::Closed);
             }
             ui.horizontal(|ui| {
                 let (shown, total) = slide;
@@ -361,7 +373,7 @@ pub fn draw_text_panel(
             });
             ui.horizontal(|ui| {
                 if ui.button("Salvar (Ctrl+S)").clicked() {
-                    event = Some(TextPanelEvent::Save);
+                    event = Some(WindowEvent::SaveText);
                 }
                 ui.weak("Esc descarta as alterações");
             });
@@ -835,8 +847,11 @@ fn simulated_screen_choice(ui: &mut egui::Ui, sim: SimulatedScreen, actions: &mu
 }
 
 /// Pergunta se analisa os vídeos sem análise (modo "perguntar antes").
-/// Devolve Some(true) para analisar, Some(false) para "agora não".
-pub fn draw_analysis_prompt(ctx: &egui::Context, bar: BottomBar, pending: usize) -> Option<bool> {
+pub fn draw_analysis_prompt(
+    ctx: &egui::Context,
+    bar: BottomBar,
+    pending: usize,
+) -> Option<WindowEvent> {
     let mut answer = None;
     let placement = Placement::Fixed(Align2::CENTER_CENTER, bar.center_offset(ctx));
     dialog::window(ctx, "analisar", "Analisar os vídeos?", placement).show(ctx, |ui| {
@@ -848,10 +863,12 @@ pub fn draw_analysis_prompt(ctx: &egui::Context, bar: BottomBar, pending: usize)
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button("Analisar agora").clicked() {
-                answer = Some(true);
+                answer = Some(WindowEvent::Analyze {
+                    from_scratch: false,
+                });
             }
             if ui.button("Agora não").clicked() {
-                answer = Some(false);
+                answer = Some(WindowEvent::DeclinePrompt);
             }
         });
         ui.weak("Dá para mudar isso nas configurações (Ctrl+,), aba Análise de vídeos.");
@@ -977,13 +994,14 @@ mod keyboard_tests {
                     input_actions(&ctx, Keys::window(Win::Fonts, Place::Video), &Menu::None);
                 st.actions.extend(actions);
                 let shown = st.style.clone();
-                if let Some(s) = draw_font_panel(
+                if let Some(WindowEvent::Style(s)) = draw_font_panel(
                     &ctx,
                     &mut st.open,
                     Some(&st.catalog),
                     &mut st.ui,
                     &shown,
                     false,
+                    true,
                 ) {
                     st.style = s;
                 }
@@ -1118,7 +1136,7 @@ mod keyboard_tests {
                         &status,
                     )
                 });
-                if let Some(SettingsEvent::Changed(s)) = event {
+                if let Some(WindowEvent::Settings(s)) = event {
                     st.settings = s;
                 }
             },
